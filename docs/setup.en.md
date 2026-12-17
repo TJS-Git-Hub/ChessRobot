@@ -1,8 +1,8 @@
 # ChessRobot setup and operation
 
-[简体中文](setup.zh-CN.md) · **English** · [日本語](setup.ja.md) · [Project overview](../README_EN.md)
+[简体中文](setup.zh-CN.md) · **English** · [日本語](setup.ja.md) · [Project overview](../README.md)
 
-This guide describes the current Generation 3 entry point. It requires the physical robot and calibration for that robot. The repository has no integrated simulation-only switch. Fourth-generation training is a separate development task described in the [technical notes](technical-notes.en.md).
+This guide documents the Generation 3 course prototype at `4d1e8ee`. Check out that revision before using the commands below. For the current candidate, see the [Gen4 runbook (Chinese)](vision-readiness.zh-CN.md).
 
 ## Environment
 
@@ -17,6 +17,7 @@ From PowerShell:
 ```powershell
 git clone https://github.com/TJS-Git-Hub/ChessRobot.git
 cd ChessRobot
+git checkout 4d1e8ee0866d36c826818f667a6fbf6c81eaf713
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt

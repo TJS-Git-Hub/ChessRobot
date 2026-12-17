@@ -10,7 +10,7 @@ A 4-DOF Chinese chess robot with camera-based perception and electromagnetic pic
 
 ChessRobot, also called “智弈·灵手”, is a team-built undergraduate robotics project. An overhead camera detects human moves, a software board selects a response, and a four-joint arm transfers magnetic pieces. The project explores how perception, game state, and physical actuation can work together on a small desktop board.
 
-The course prototype uses **human-confirmed moves**. Its vision development progressed from circle detection and character classification to YOLO localization and temporal stabilization. A fourth-generation pipeline combining automatic board rectification and grid classification is under development for arbitrary-position recognition.
+The course prototype uses **human-confirmed moves**. Its vision development progressed from circle detection and character classification to YOLO localization and temporal stabilization. Generation 4 adds automatic board rectification and grid classification to the observation and simulation workflows for non-opening positions.
 
 ![Physical robot demonstration](docs/images/demo_robot_arm_1.gif)
 
@@ -37,16 +37,16 @@ Processing runs on a Windows PC. A CH347 USB bridge connects the PC to the PCA96
 
 ### Vision: from character recognition to structured board state
 
-The vision module converts camera images into changes on the board. The current robot uses single-class YOLO localization and a four-point homography to map centers into a 10 × 9 grid. ROI masking, CLAHE, centroid smoothing, track energy, and history voting address background interference and unstable detections. Piece identities come from a standard opening and move history; the human presses Space to confirm a board snapshot.
+The vision module converts camera images into changes on the board. The course prototype used single-class YOLO localization and a four-point homography to map centers into a 10 × 9 grid. ROI masking, CLAHE, centroid smoothing, track energy, and history voting address background interference and unstable detections. Piece identities come from a standard opening and move history; the human presses Space to confirm a board snapshot.
 
-These four generations describe successive responses to engineering bottlenecks. Generation 3 is the current robot entry point; Generation 4 is the next development stage.
+These four generations describe successive responses to engineering bottlenecks. Generation 3 ran on the course prototype. Generation 4 is the current offline vision candidate.
 
 | Generation | Approach and work | Main finding and status |
 | :--- | :--- | :--- |
 | **1 — Circles and characters** | Hough-circle localization, color analysis, and a grayscale ResNet-18 character classifier trained with synthetic character images. | Historical prototype. Lighting, small character crops, and the synthetic-to-real gap limited physical-board recognition. |
 | **2 — Multi-class YOLO** | Physical image acquisition, manual annotation, and YOLO fine-tuning for 14 piece classes. Team records describe 500 images of the original green mat and 120 after changing to beige. | Historical experiments. The board change introduced domain shift; similar characters remained difficult to distinguish. |
-| **3 — Localization and state tracking** | Single-class localization, homography mapping, track stabilization, and human-confirmed board differences. | Current robot entry point. Supported the course demonstration, with standard-opening initialization and manual confirmation. |
-| **4 — Rectified grid classification** | Four-corner pose estimation, perspective normalization, synthetic board data, and Swin-based classification of 90 intersections into 16 states. | In development. Project-specific training, evaluation, and robot integration remain milestones; no project-specific accuracy is reported here. |
+| **3 — Localization and state tracking** | Single-class localization, homography mapping, track stabilization, and human-confirmed board differences. | Physical course prototype, with standard-opening initialization and manual confirmation. |
+| **4 — Rectified grid classification** | Four-corner pose estimation, perspective normalization, synthetic board data, and Swin-based classification of 90 intersections into 16 states. | Integrated into observation and simulation, with offline verification. Physical calibration and camera/arm acceptance remain pending. |
 
 [Vision algorithms, data, and training records](docs/technical-notes.en.md#vision-history) · [Generation 3 mechanisms](docs/technical-notes.en.md#vision-generation-3)
 
@@ -95,16 +95,16 @@ Reports, slides, and oral presentations were shared by all four members. Module 
 
 | Evidence | Observation | Scope |
 | :--- | :--- | :--- |
-| Team-recorded placement trial | **18 of 20 consecutive robot moves covered the target intersection center**; two were offset. | A 90% center-coverage rate in this small trial. It is not a measured millimeter error, a recognition score, or a full-match success rate. |
+| Course prototype placement trial | **18 of 20 consecutive robot moves covered the target intersection center**; two were offset. | A 90% center-coverage rate in this small trial. It is not a measured millimeter error, a recognition score, or a full-match success rate. |
 | Physical video | Magnetic pickup, transfer, placement, and return motions. | Demonstration of the course prototype, not a controlled recognition benchmark. |
 | Vision data collection | Team-reported 620 annotated physical images across two board backgrounds. | Describes dataset preparation, not model accuracy; raw training data are not fully included in this repository. |
-| Fourth-generation recognition | Development approach documented. | No independently measured result for this robot is published here. |
+| Fourth-generation vision | 180 checks passed for the November 2026 offline candidate. | Covers observation, state synchronization and post-move frame checks. Physical validation is pending. |
 
 The course prototype requires a standard opening, four-corner calibration, manual orientation selection, and human move confirmation. Capture tracking, GUI interfaces, reach, and motion-result handling are documented together under [implementation and reproduction boundaries](docs/technical-notes.en.md#validation).
 
 ## Quick start
 
-The robot entry point targets Windows 10/11, 64-bit Python 3.10+, a CUDA-capable PyTorch environment, and the connected physical hardware. `requirements.txt` provides dependency lower bounds rather than a tested environment lockfile.
+For a device-free check of the current candidate, run the simulation entry point below. `requirements.txt` provides dependency lower bounds rather than a tested environment lockfile.
 
 ```powershell
 git clone https://github.com/TJS-Git-Hub/ChessRobot.git
@@ -112,17 +112,17 @@ cd ChessRobot
 python -m pip install -r requirements.txt
 ```
 
-Prepare the WCH driver and `CH347DLLA64.DLL`, check the device and calibration settings, and provide the matching `recognition/models/best.pt` detector. The optional decision checkpoint is `game/aaa.pth`.
+The simulation uses a fake camera, recognizer and arm.
 
 ```powershell
-python main.py
+python -B main.py --mode simulate
 ```
 
-Starting the controller moves the arm toward standby. Complete hardware setup and clearance checks first. For calibration, keyboard controls, GUI status, missing assets, and troubleshooting, use the [setup guide](docs/setup.en.md).
+For live observation, model files and calibration requirements, see the [Gen4 runbook (Chinese)](docs/vision-readiness.zh-CN.md). The [course-prototype guide](docs/setup.en.md) describes the earlier setup.
 
 ## Further development and documentation
 
-- **Vision:** prepare project-specific piece crops and empty-board images, train and evaluate the rectified grid classifier, then integrate state changes with the robot. Include captures, partial occlusion, displaced pieces, and endgames in evaluation.
+- **Vision:** evaluate the integrated candidate on independent board images and live camera sequences, including captures, partial occlusion, displaced pieces and endgames.
 - **Motion:** align reach calculations with the active calibration, repeat placement trials across the board, and investigate smoother acceleration profiles.
 - **Decision and integration:** validate movement constraints and checkpoint behavior, validate the connected GUI on hardware, and evaluate future decision improvements against a defined baseline.
 

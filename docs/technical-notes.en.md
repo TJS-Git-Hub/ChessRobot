@@ -1,6 +1,6 @@
 # ChessRobot technical notes
 
-[简体中文](technical-notes.zh-CN.md) · **English** · [日本語](technical-notes.ja.md) · [Project overview](../README_EN.md)
+[简体中文](technical-notes.zh-CN.md) · **English** · [日本語](technical-notes.ja.md) · [Project overview](../README.md)
 
 **On this page:** [Vision](#vision-history) · [Models](#mathematical-models) · [Motion](#motion-hardware) · [Decision](#game-decision) · [Validation](#validation) · [Gallery](#hardware-gallery)
 This document explains design choices, algorithms, and evidence. It distinguishes the course prototype, historical experiments, and fourth-generation development. Runtime instructions are in the [setup guide](setup.en.md).
@@ -104,7 +104,7 @@ The reference is [TheOne1006/chinese-chess-recognition](https://github.com/TheOn
 
 The reference pose configuration uses `KLDiscretLoss` and `SoftWeightSmoothL1Loss`. Its Swin classification configuration uses `LabelSmoothLoss`. These supervise different branches.
 
-The robot entry points still use Generation 3. Fourth-generation training artifacts, evaluation records, and a robot adapter are not included here. The development plan therefore does not establish completed training or integrated autonomous gameplay.
+The course robot used Generation 3. The Gen4 candidate integrates board observation, game-state synchronization and post-move frame checks, with 180 offline tests recorded. The default RTMPose and SwinV2 weights were reused. Physical calibration and operation with the camera and arm remain to be verified. See the [release notes](releases/v2.3.0-vision-offline-rc.1.md).
 
 The reference README reports `full-err-zero = 0.83` on its validation data: 83% of evaluated board images had every intersection correct. It does not mean every input is error-free, and it is not a ChessRobot measurement.
 
@@ -289,7 +289,7 @@ These materials preserve physical evidence from the course prototype. They illus
 | :--- | :--- |
 | ![Electromagnetic pickup on the physical robot](images/demo_live_arm_pickup.jpg) | ![Physical placement and release](images/demo_live_arm_place.jpg) |
 
-[Full video](https://www.bilibili.com/video/BV1aXLn6HEQd) · [Overview demonstration](../README_EN.md). Dataset annotation and independent recognition examples appear in their respective generation sections.
+[Full video](https://www.bilibili.com/video/BV1aXLn6HEQd) · [Overview demonstration](../README.md). Dataset annotation and independent recognition examples appear in their respective generation sections.
 
 ## Next development milestones
 

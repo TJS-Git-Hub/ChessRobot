@@ -1,8 +1,8 @@
 # ChessRobot 部署与操作指南
 
-**简体中文** · [English](setup.en.md) · [日本語](setup.ja.md) · [项目首页](../README.md)
+**简体中文** · [English](setup.en.md) · [日本語](setup.ja.md) · [项目首页](../README_ZH.md)
 
-本指南针对当前第三代入口，需要实体机器人及其专用标定。仓库未提供整机纯仿真开关。第四代训练属于独立研发任务，见[技术说明](technical-notes.zh-CN.md)。
+本指南保留 `4d1e8ee` 版本的第三代课程原型操作。使用下方命令前请先检出该提交。当前候选版请参阅[第四代启动与验收手册](vision-readiness.zh-CN.md)。
 
 ## 环境
 
@@ -17,6 +17,7 @@
 ```powershell
 git clone https://github.com/TJS-Git-Hub/ChessRobot.git
 cd ChessRobot
+git checkout 4d1e8ee0866d36c826818f667a6fbf6c81eaf713
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt

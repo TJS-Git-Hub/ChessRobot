@@ -1,6 +1,6 @@
 # ChessRobot 技术说明
 
-**简体中文** · [English](technical-notes.en.md) · [日本語](technical-notes.ja.md) · [项目首页](../README.md)
+**简体中文** · [English](technical-notes.en.md) · [日本語](technical-notes.ja.md) · [项目首页](../README_ZH.md)
 
 **本页导航：** [视觉演进](#vision-history) · [数学模型](#mathematical-models) · [运动与硬件](#motion-hardware) · [决策](#game-decision) · [验证边界](#validation) · [实机图集](#hardware-gallery)
 本文记录设计选择、算法和验证依据，区分课程原型、历史实验与第四代研发。运行步骤见[部署与操作指南](setup.zh-CN.md)。
@@ -104,7 +104,7 @@
 
 参考角点配置采用 `KLDiscretLoss` 与 `SoftWeightSmoothL1Loss`；Swin 分类配置采用 `LabelSmoothLoss`，它们分别监督不同分支。
 
-当前整机入口仍使用第三代。仓库未包含第四代专用训练产物、评测记录及整机适配器，因此研发方案不代表训练和全自主实机对弈已经完成。
+课程实机使用第三代。第四代候选版已接入盘面观察、棋局同步及动作后新帧复核，记录了 180 项通过的离线测试。默认 RTMPose 与 SwinV2 使用已有权重，实物标定和相机／机械臂联调仍待验证。详见[版本说明](releases/v2.3.0-vision-offline-rc.1.md)。
 
 参考项目的 `full-err-zero = 0.83` 表示其验证集约 83% 的盘面图中所有交点均正确，不是所有输入均无错误，也不是本项目实测成绩。
 
@@ -289,7 +289,7 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 | :--- | :--- |
 | ![电磁吸取现场](images/demo_live_arm_pickup.jpg) | ![落子与释放现场](images/demo_live_arm_place.jpg) |
 
-[完整视频](https://www.bilibili.com/video/BV1aXLn6HEQd) · [首页动作演示](../README.md)；数据标注与独立识别示例见前文对应世代。
+[完整视频](https://www.bilibili.com/video/BV1aXLn6HEQd) · [首页动作演示](../README_ZH.md)；数据标注与独立识别示例见前文对应世代。
 
 ## 后续研发节点
 

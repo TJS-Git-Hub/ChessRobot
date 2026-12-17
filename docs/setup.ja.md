@@ -2,7 +2,7 @@
 
 [简体中文](setup.zh-CN.md) · [English](setup.en.md) · **日本語** · [プロジェクト概要](../README_JA.md)
 
-現在の第3世代エントリーポイントを説明します。実機とその校正値が必要で、統合されたシミュレーション専用スイッチはありません。第4世代の学習は別の開発工程であり、[技術ノート](technical-notes.ja.md)を参照してください。
+このガイドは `4d1e8ee` の第3世代授業用試作機の記録です。以下の手順には該当コミットを使用してください。現行の候補版は[第4世代の手順書（中国語）](vision-readiness.zh-CN.md)を参照してください。
 
 ## 環境
 
@@ -17,6 +17,7 @@ PowerShellで実行します。
 ```powershell
 git clone https://github.com/TJS-Git-Hub/ChessRobot.git
 cd ChessRobot
+git checkout 4d1e8ee0866d36c826818f667a6fbf6c81eaf713
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
