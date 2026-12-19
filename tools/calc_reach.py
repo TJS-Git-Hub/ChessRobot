@@ -1,12 +1,10 @@
-"""Check active Cartesian mapping and IK without opening the CH347 device.
-
-This geometric check does not certify servo limits, collisions or pickup success.
-"""
+"""Inspect board geometry and raw pulse limits without opening CH347."""
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from control import ChessArmController
+import config
+from control import ChessArmController, MotionError
 from kinematics import KinematicsSolver
 
 
@@ -19,11 +17,18 @@ def check_board():
 
 
 if __name__ == '__main__':
-    unreachable = []
-    for position, xyz, angles in check_board():
-        print(f'{position}: {xyz}, IK={angles if angles is not None else "UNREACHABLE"}')
-        if angles is None:
-            unreachable.append(position)
-    print(f'Geometric IK rejected {len(unreachable)}/90 positions: {unreachable}')
-    print('No hardware opened; command reach is not a physical validation.')
-    sys.exit(1 if unreachable else 0)
+    arm = ChessArmController(hardware=object(), auto_home=False)
+    failed = False
+    for z in (config.BOARD_Z, config.BOARD_Z + 8, config.SAFE_Z):
+        unreachable, limited = [], []
+        for name, (x, y, _), _ in check_board():
+            if arm.solver.solve_ik(x, y, z) is None:
+                unreachable.append(name)
+                continue
+            try:
+                arm.checked_pwm((x, y, z))
+            except MotionError:
+                limited.append(name)
+        print(f'z={z} mm: IK rejected {len(unreachable)}/90 {unreachable}, PWM rejected {len(limited)}/90 {limited}')
+        failed |= bool(unreachable or limited)
+    sys.exit(int(failed))

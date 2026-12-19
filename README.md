@@ -24,7 +24,7 @@ flowchart LR
     Confirm[Human move confirmation] --> Vision
     Vision --> Queue[Move queue]
     Queue --> Board[Board state and move checks]
-    Board --> Decision[CNN move scores or random fallback]
+    Board --> Decision[CNN scoring with motion checks]
     Decision --> Motion[Analytical IK and waypoint control]
     Motion --> Bridge[CH347 and PCA9685]
     Bridge --> Arm[Four servos and electromagnet]
@@ -65,9 +65,9 @@ The implementation uses prescribed motion sequences and empirical compensation w
 
 The decision module maintains the software board and turns detected human moves into robot responses.
 
-- **Board and rules:** a 10 × 9 board stores both sides. Movement constraints include horse-leg and elephant-eye obstruction, river and palace boundaries, and blocked paths; these checks generate candidate moves.
+- **Board and rules:** a 10 × 9 board stores both sides. Movement constraints include horse-leg and elephant-eye obstruction, river and palace boundaries, and blocked paths; these checks generate candidate moves. A missing general, checkmate or stalemate ends the game.
 - **State and action encoding:** fourteen piece types become a 14 × 10 × 9 tensor. Ninety source and ninety destination intersections define an 8,100-dimensional action space.
-- **Move selection:** a PyTorch CNN scores actions; selection is restricted to candidates returned by the rule module. The current entry point needs `game/aaa.pth` and chooses a random candidate if it is missing.
+- **Move selection:** Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play.
 
 Historical decision code also contains supervised learning from board-state/move pairs extracted from game records. The technical notes distinguish that training path from current inference and explain rule coverage. [Decision network, training, and integration](docs/technical-notes.en.md#game-decision)
 
@@ -134,4 +134,4 @@ Code in this repository is provided under the [MIT License](LICENSE). The projec
 
 Maintenance revision (2026-10): fixed the black-pixel ratio, GUI video and tuple-based board display; move filtering now rejects self-check and facing generals. Each interpolation segment is checked by IK before dispatch, driver failures propagate, and robot moves are committed to the software board only after the command sequence returns successfully. Failure stops operation and requires physical inspection. A software stop does not cut hardware power. Seven offline regression tests pass; no camera, CH347 or robot was connected and historical placement results were not remeasured.
 
-2026-10-24: pickup/drop, 8 mm hover and clearance waypoints are checked for both endpoints before a transfer. Captures also check the graveyard and attacking piece before moving or removing a piece. Each interpolation segment is still checked separately; this is not whole-action collision certification. Nine offline regressions pass. Calibration is unchanged and the current IK still rejects 11/90 targets, pending measured correction.
+2026-12-20 · Confirm the arm is at (220, 50, 150) mm before using `--confirm-wait-pose`. The controller rechecks all interpolated points with measured offsets, including captures and the return path, before issuing any commands. In the `e6 → e5` regression, 13 of 44 replies passed and 31 were blocked by pulse limits.

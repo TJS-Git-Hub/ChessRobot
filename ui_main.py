@@ -292,6 +292,7 @@ if __name__ == "__main__":
     parser.add_argument('--camera',type=int,default=2)
     parser.add_argument('--hand-model')
     parser.add_argument('--calibration')
+    parser.add_argument('--confirm-wait-pose', action='store_true', help='Arm verified at (220, 50, 150) mm')
     parser.add_argument('--legacy-pt',action='store_true')
     parser.add_argument('--initialize-from-vision',action='store_true')
     parser.add_argument('--turn',choices=['red','black'],default='red')
@@ -301,7 +302,7 @@ if __name__ == "__main__":
     model=os.path.join(os.path.dirname(__file__),'recognition','models','best.pt') if args.legacy_pt else None
     app=QApplication([sys.argv[0]])
     ui=ChessRobotUI(model,dict(enable_hardware=args.mode=='hardware',observation_only=args.mode=='observe',
-        calibration=cal,hand_model=args.hand_model,camera_index=args.camera,
+        wait_pose_confirmed=args.confirm_wait_pose,calibration=cal,hand_model=args.hand_model,camera_index=args.camera,
         initialize_from_vision=args.initialize_from_vision,red_turn=args.turn=='red'))
     ui.show()
     sys.exit(app.exec_())

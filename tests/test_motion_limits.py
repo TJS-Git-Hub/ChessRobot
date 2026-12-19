@@ -1,0 +1,77 @@
+import unittest
+from unittest.mock import Mock
+
+import config
+from control import ChessArmController, MotionError
+from game.board import ChessBoard
+
+
+class Recorder:
+    def __init__(self):
+        self.pulses = []
+        self.magnets = []
+
+    def set_pwm_us(self, channel, pulse):
+        self.pulses.append((channel, pulse))
+
+    def set_magnet(self, enabled):
+        self.magnets.append(enabled)
+
+
+class MotionLimits(unittest.TestCase):
+    def setUp(self):
+        self.hw = Recorder()
+        self.arm = ChessArmController(hardware=self.hw, auto_home=False)
+        self.arm._stop.wait = lambda _: False
+
+    def test_opening_replies(self):
+        board = ChessBoard()
+        board.make_move('4645')
+        replies = board.get_all_legal_moves(False)
+        self.assertEqual(len(replies), 44)
+        rejected = set()
+        for move in replies:
+            x, y, u, v = map(int, move)
+            start, end = 'abcdefghi'[x]+str(y), 'abcdefghi'[u]+str(v)
+            take = board.board[v][u] is not None
+            self.hw.pulses.clear()
+            self.hw.magnets.clear()
+            if self.arm.can_plan(start, end, take):
+                self.assertTrue((self.arm.capture if take else self.arm.pick_and_place)(start, end))
+                self.assertEqual(self.hw.magnets, [True, False] * (2 if take else 1))
+                self.assertTrue(self.hw.pulses)
+                for ch, us in self.hw.pulses:
+                    limits = config.SERVO_CONFIG[ch]
+                    self.assertTrue(limits['min'] <= us <= limits['max'])
+            else:
+                rejected.add(start+end)
+                with self.assertRaisesRegex(MotionError, 'Channel 8'):
+                    (self.arm.capture if take else self.arm.pick_and_place)(start, end)
+                self.assertFalse(self.hw.magnets or self.hw.pulses)
+            self.assertEqual((self.arm.cur_x, self.arm.cur_y, self.arm.cur_z), self.arm.WAIT_XYZ)
+        self.assertEqual(len(rejected), 31)
+        self.assertIn('i0i1', rejected)  # Both endpoints pass, the path does not.
+
+    def test_expiry_and_invalid_pulse_precede_commands(self):
+        with self.assertRaisesRegex(RuntimeError, 'expired'):
+            self.arm.pick_and_place('a0', 'a3', before_motion=Mock(side_effect=RuntimeError('expired')))
+        with self.assertRaises(MotionError):
+            self.arm.execute_move(*self.arm.board_to_physical('e0'))
+        with self.assertRaises(MotionError):
+            self.arm.pick_and_place('a0', 'a3', start_offset=(float('nan'), 0))
+        self.assertFalse(self.hw.magnets or self.hw.pulses)
+
+    def test_mate_and_stalemate(self):
+        board = ChessBoard()
+        self.assertEqual(board.check_game_over(), '')
+        board.board = [[None] * 9 for _ in range(10)]
+        board.board[0][4], board.board[9][4] = ('black', 'jiang'), ('red', 'shuai')
+        board.board[4][4] = ('black', 'zu')
+        board.board[7][0] = board.board[8][1] = ('black', 'ju')
+        board.red_turn = False
+        board.make_move('0709')
+        self.assertIn('黑方胜利！（将死）', board.check_game_over())
+        board.board[9][0] = None
+        board.board[7][3] = board.board[7][5] = ('black', 'ju')
+        self.assertIn('黑方胜利！（困毙）', board.check_game_over())
+        self.assertTrue(board.red_turn)

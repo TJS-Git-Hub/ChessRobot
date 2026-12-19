@@ -298,14 +298,17 @@ class ChessBoard:
         self.red_turn = not self.red_turn
 
     def check_game_over(self) -> str:
-        """胜负判定：将/帅被吃则游戏结束"""
-        has_black_jiang = any(piece and piece[1] == "jiang" for row in self.board for piece in row)
-        has_red_shuai = any(piece and piece[1] == "shuai" for row in self.board for piece in row)
-        if not has_black_jiang:
-            return "红方胜利！"
-        if not has_red_shuai:
-            return "黑方胜利！"
-        return ""
+        """将帅被吃、将死或困毙时，负方的对手获胜。"""
+        with self._lock:
+            if not any(p and p[1] == "jiang" for row in self.board for p in row):
+                return "红方胜利！"
+            if not any(p and p[1] == "shuai" for row in self.board for p in row):
+                return "黑方胜利！"
+            if self.get_all_legal_moves(self.red_turn):
+                return ""
+            winner = "黑方" if self.red_turn else "红方"
+            reason = "将死" if self.is_in_check(self.red_turn) else "困毙"
+            return f"{winner}胜利！（{reason}）"
 
     def get_state_tensor(self):
         """将当前棋盘状态转换为 14x10x9 的特征矩阵 (用于输入神经网络)"""
@@ -336,19 +339,20 @@ class ChessBoard:
 
     def get_all_legal_moves(self, is_red):
         """获取指定方所有的合法走法列表"""
-        valid_moves = []
-        target_color = "red" if is_red else "black"
-        for y1 in range(10):
-            for x1 in range(9):
-                piece = self.board[y1][x1]
-                if piece and piece[0] == target_color:
-                    for y2 in range(10):
-                        for x2 in range(9):
-                            move = f"{x1}{y1}{x2}{y2}"
-                            # 临时保存回合状态，避免 is_move_valid 内部的回合校验拦截
-                            temp_turn = self.red_turn
-                            self.red_turn = is_red
-                            if self.is_move_valid(move):
-                                valid_moves.append(move)
-                            self.red_turn = temp_turn
-        return valid_moves
+        with self._lock:
+            original_turn = self.red_turn
+            self.red_turn = is_red
+            try:
+                color = "red" if is_red else "black"
+                moves = []
+                for y, row in enumerate(self.board):
+                    for x, piece in enumerate(row):
+                        if piece and piece[0] == color:
+                            for ty in range(10):
+                                for tx in range(9):
+                                    move = f"{x}{y}{tx}{ty}"
+                                    if self.is_move_valid(move):
+                                        moves.append(move)
+                return moves
+            finally:
+                self.red_turn = original_turn

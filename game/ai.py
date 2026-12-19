@@ -1,6 +1,6 @@
+import math
 import os
 import torch
-import numpy as np
 import random
 from game.board import ChessBoard
 
@@ -34,7 +34,7 @@ class ChessNet(nn.Module):
 
 
 class ChessAI:
-    def __init__(self, board: ChessBoard):
+    def __init__(self, board: ChessBoard, *, require_weights=False):
         self.board = board
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = ChessNet().to(self.device)
@@ -49,12 +49,17 @@ class ChessAI:
         model_path = os.path.join(current_dir, "aaa.pth")
 
         if os.path.exists(model_path):
-            self.model.load_state_dict(torch.load(model_path, map_location=self.device))
+            state = torch.load(model_path, map_location=self.device, weights_only=True)
+            self.model.load_state_dict(state, strict=True)
+            if not all(torch.isfinite(p).all().item() for p in self.model.parameters()):
+                raise ValueError("Non-finite parameter in game/aaa.pth")
             self.model.eval()  # 切换至推理模式
             self.model_loaded = True
             print("🟢 成功加载深度学习模型权重。")
+        elif require_weights:
+            raise FileNotFoundError("Hardware mode requires game/aaa.pth")
         else:
-            print("🟡 未找到 aaa.pth，AI将降级为随机走法。请先运行 train.py 训练模型。")
+            print("🟡 未找到 aaa.pth，软件对局将从合法候选中随机选择。")
 
     def index_to_move(self, index: int) -> str:
         """将 0-8099 的网络输出索引还原为 4位走法字符串"""
@@ -64,12 +69,17 @@ class ChessAI:
         y2, x2 = divmod(dst, 9)
         return f"{x1}{y1}{x2}{y2}"
 
-    def get_best_move(self) -> str:
+    def get_best_move(self, candidate_filter=None) -> str:
         """获取AI最佳走法"""
         # 获取当前黑方所有合法的候选走法
         valid_moves = self.board.get_all_legal_moves(is_red=False)
         if not valid_moves:
             return ""
+
+        if candidate_filter is not None:
+            valid_moves = [m for m in valid_moves if candidate_filter(m)]
+            if not valid_moves:
+                raise RuntimeError("No legal move fits the configured motion limits")
 
         # 如果没有模型，直接随机退化处理
         if not self.model_loaded:
@@ -101,5 +111,7 @@ class ChessAI:
                 max_logit = score
                 best_move = move
 
-        print(f"🤖 深度学习模型决策: {best_move} (预测置信度得分: {max_logit:.2f})")
+        if best_move is None or not math.isfinite(max_logit):
+            raise RuntimeError("Invalid decision score")
+        print(f"🤖 深度学习模型决策: {best_move} (logit: {max_logit:.2f})")
         return best_move

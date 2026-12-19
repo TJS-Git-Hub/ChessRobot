@@ -129,7 +129,7 @@ The separate river term avoids treating the entire board as a uniformly spaced r
 
 ### Geometry and compensation
 
-The checked-in link lengths are `L1 = 73`, `L2 = 231`, `L3 = 231`, `L4 = 66` mm. Board spacing is 34.2 mm, river spacing 34.0 mm, `BOARD_ORIGIN_Y = 200`, `BOARD_Z = −33`, and `SAFE_Z = 70` mm. Configuration values alone do not establish reach over the entire board.
+Link lengths L1–L4 are 73, 231, 231 and 66 mm. Horizontal pitch is 34.50 mm. Vertical pitch including the river is 34.11 mm. `BOARD_ORIGIN_Y = 115`, `BOARD_Z = −33`, `SAFE_Z = 70` mm.
 
 The active IK applies empirical corrections before its geometric solution:
 
@@ -228,11 +228,11 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 ## Game decision and integration
 
-`game/board.py` implements the board, piece-specific movement constraints, candidate enumeration, turn switching, a history list, and termination when a general is absent. It has no complete game adjudicator or general undo API. Candidate filtering inherits the rule module's limitations. Filtering includes self-check and facing generals; complete checkmate, stalemate and repetition adjudication remain unimplemented.
+`game/board.py` tracks turns and move history and excludes self-check and facing generals. A side without legal moves loses, including when not in check. Repetition adjudication is outside the current rules.
 
 `ChessNet` uses three 3 × 3 convolutional layers with channels 14 → 64 → 128 → 128, then linear layers 11,520 → 1,024 → 8,100. Input is a 14 × 10 × 9 piece-location tensor. An output index is `(source_row * 9 + source_col) * 90 + destination_row * 9 + destination_col`. The highest-scoring candidate returned by the rule module is selected.
 
-The current decision path contains no Minimax or Alpha–Beta search. Learned scoring needs `game/aaa.pth`; otherwise it explicitly chooses a random candidate. A network definition alone does not establish trained playing strength.
+Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play. The loader requires matching parameter keys, shapes and finite values.
 
 ### State encoding and candidate filtering
 
@@ -270,12 +270,12 @@ Dataset counts and historical behavior reflect team records. This repository doe
 | :--- | :--- | :--- |
 | Color/orientation | Brightness ratio uses single-channel pixel counts. | Synthetic black/white images pass; real lighting and orientation remain untested. |
 | GUI | Frame callback, tuple board, click mapping and stop path are wired. | No live camera/Qt integration test. |
-| Reach | `tools/calc_reach.py` reuses the active coordinate mapping and IK. | Geometry only; no certification of servo limits, collision clearance or full-board placement. |
+| Reach | `tools/calc_reach.py` reports geometric IK and raw PWM separately. | A nonzero exit flags at least one rejected point. |
 | Gen4 motion outcome | Command completion and visual verification precede the board update. | Tested in simulation. Physical placement still needs validation. |
 
 Maintenance revision (2026-10): fixed the black-pixel ratio, GUI video and tuple-based board display; move filtering now rejects self-check and facing generals. Each interpolation segment is checked by IK before dispatch, driver failures propagate, and robot moves are committed to the software board only after the command sequence returns successfully. Failure stops operation and requires physical inspection. A software stop does not cut hardware power. Seven offline regression tests pass; no camera, CH347 or robot was connected and historical placement results were not remeasured.
 
-The active configuration rejects 11 of 90 board targets in the static IK scan; remeasure calibration before physical operation.
+At z = −33, −25 and 70 mm, each layer has 90/90 geometric solutions. With zero offset the 680 µs elbow minimum excludes 17, 17 and 12 points, respectively. The earlier 11/90 IK rejection count belongs to `4d1e8ee`.
 
 <a id="hardware-gallery"></a>
 
@@ -300,4 +300,4 @@ These materials preserve physical evidence from the course prototype. They illus
 
 New results should state version, hardware, data/test conditions, metric, sample count, and limitations. Referenced implementations retain their licenses; contributions should identify the actual project-specific work.
 
-2026-10-24: pickup/drop, 8 mm hover and clearance waypoints are checked for both endpoints before a transfer. Captures also check the graveyard and attacking piece before moving or removing a piece. Each interpolation segment is still checked separately; this is not whole-action collision certification. Nine offline regressions pass. Calibration is unchanged and the current IK still rejects 11/90 targets, pending measured correction.
+2026-12-20 · Confirm the arm is at (220, 50, 150) mm before using `--confirm-wait-pose`. The controller rechecks all interpolated points with measured offsets, including captures and the return path, before issuing any commands. In the `e6 → e5` regression, 13 of 44 replies passed and 31 were blocked by pulse limits.

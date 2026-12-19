@@ -82,7 +82,7 @@ class ChessRobotOrchestrator:
     def __init__(self,model_path=None,*,arm=None,camera=None,vision=None,board=None,ai=None,
                  enable_hardware=False,observation_only=True,calibration=None,hand_model=None,
                  camera_index=2,headless=False,initialize_from_vision=False,red_turn=True,
-                 pickup_timeout=5.,verification_timeout=8.):
+                 pickup_timeout=5.,verification_timeout=8.,wait_pose_confirmed=False):
         from localization.live_vision import LatestCamera
         from localization.offset_measurement import VisionCalibration
         self.stop_event=threading.Event();self.move_queue=queue.Queue();self.vision_ready=threading.Event()
@@ -95,6 +95,8 @@ class ChessRobotOrchestrator:
         self.last_verification=None;self.error=None
         if enable_hardware and (not self.calibration.calibrated or not self.calibration.compatible_with_robot()):
             raise ValueError('Hardware mode needs a verified calibration matching the existing robot grid')
+        if enable_hardware and not wait_pose_confirmed:
+            raise ValueError('Confirm the starting pose (220, 50, 150) mm with --confirm-wait-pose')
         if not observation_only and arm is None and not enable_hardware:
             raise ValueError('Autoplay needs an explicit fake robot or --hardware')
         if vision is not None:
@@ -154,8 +156,20 @@ class ChessRobotOrchestrator:
         if self.observation_only:raise RuntimeError('Observation-only mode cannot command a robot')
         if self.ai is None:
             from game.ai import ChessAI
-            self.ai=ChessAI(self.board)
-        move=self.ai.get_best_move()
+            self.ai=ChessAI(self.board, require_weights=self.enable_hardware)
+        if getattr(self, 'enable_hardware', False):
+            from control import ChessArmController
+            if not getattr(self.ai, 'model_loaded', False):
+                raise RuntimeError('Hardware mode requires loaded decision weights')
+            # Rank only feasible moves. Keep CH347 closed until fresh vision is available.
+            planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
+            cells = self.board.snapshot()
+            def feasible(candidate):
+                start, end = Coord.game_move_to_vision_move(candidate)
+                return planner.can_plan(start, end, cells[int(candidate[3])][int(candidate[2])] is not None)
+            move = self.ai.get_best_move(candidate_filter=feasible)
+        else:
+            move=self.ai.get_best_move()
         if not move:return False
         if not self.board.is_move_valid(move):
             self.error='AI move is illegal';self.stop_event.set();return False
@@ -170,11 +184,15 @@ class ChessRobotOrchestrator:
             if self.stop_event.is_set():raise RuntimeError('System stopped before motor command')
             if self.vision.clock()>plan.get('expires_at',float('inf')):
                 raise RuntimeError('Pickup measurement expired before motor command')
+            def check_fresh():
+                if self.stop_event.is_set() or self.vision.clock() > plan.get('expires_at',float('inf')):
+                    raise RuntimeError('Stopped or expired during trajectory preflight')
+            guard = {'before_motion': check_fresh} if getattr(self, 'enable_hardware', False) else {}
             start_offset=plan['offsets'][source]
             if capture:
-                success=arm.capture(source,target,start_offset=start_offset,target_offset=plan['offsets'][target])
+                success=arm.capture(source,target,start_offset=start_offset,target_offset=plan['offsets'][target],**guard)
             else:
-                success=arm.pick_and_place(source,target,start_offset=start_offset,end_offset=(0.,0.))
+                success=arm.pick_and_place(source,target,start_offset=start_offset,end_offset=(0.,0.),**guard)
             if success is not True:raise RuntimeError('Robot did not report successful command completion')
             packet=self.vs.read()
             barrier=packet.frame_id if packet is not None and hasattr(packet,'frame_id') else None
@@ -208,7 +226,10 @@ class ChessRobotOrchestrator:
             self.vision.session.synchronize_game(self.board,initialize=self.initialize_from_vision,
                                                 red_turn=self.initial_red_turn)
             while not self.stop_event.is_set():
-                if self.board.check_game_over():break
+                result = self.board.check_game_over()
+                if result:
+                    print(result)
+                    break
                 if self.board.red_turn:
                     self._wait_for_human_move()
                 elif not self._robot_move():break
@@ -256,6 +277,7 @@ def main():
     parser.add_argument('--camera',type=int,default=2)
     parser.add_argument('--hand-model')
     parser.add_argument('--calibration')
+    parser.add_argument('--confirm-wait-pose', action='store_true', help='Arm verified at (220, 50, 150) mm')
     parser.add_argument('--legacy-pt',action='store_true')
     parser.add_argument('--initialize-from-vision',action='store_true')
     parser.add_argument('--turn',choices=['red','black'],default='red')
@@ -269,7 +291,7 @@ def main():
     calibration=VisionCalibration.load(args.calibration) if args.calibration else VisionCalibration.from_config()
     model=os.path.join(os.path.dirname(__file__),'recognition','models','best.pt') if args.legacy_pt else None
     app=ChessRobotOrchestrator(model,enable_hardware=args.mode=='hardware',observation_only=args.mode=='observe',
-        calibration=calibration,hand_model=args.hand_model,camera_index=args.camera,
+        wait_pose_confirmed=args.confirm_wait_pose,calibration=calibration,hand_model=args.hand_model,camera_index=args.camera,
         initialize_from_vision=args.initialize_from_vision,red_turn=args.turn=='red')
     try:app.run()
     except KeyboardInterrupt:pass
