@@ -3,20 +3,20 @@
 **简体中文** · [English](technical-notes.en.md) · [日本語](technical-notes.ja.md) · [项目首页](../README_ZH.md)
 
 **本页导航：** [视觉演进](#vision-history) · [数学模型](#mathematical-models) · [运动与硬件](#motion-hardware) · [决策](#game-decision) · [验证边界](#validation) · [实机图集](#hardware-gallery)
-本文记录设计选择、算法和验证依据，区分课程原型、历史实验与第四代研发。运行步骤见[部署与操作指南](setup.zh-CN.md)。
+第四代运行步骤见[启动与验收手册](vision-readiness.zh-CN.md)。[部署与操作指南](setup.zh-CN.md)对应第三代课程原型。
 
 ## 实现索引
 
 | 组件 | 代码 | 职责 |
 | :--- | :--- | :--- |
 | 整机调度 | [main.py](../main.py) | 坐标转换、视觉适配、走法队列、回合管理与运动期间的上报抑制。 |
-| 当前视觉 | [find_chess_new.py](../localization/find_chess_new.py) | YOLO 跟踪、标定、棋盘映射、稳定处理及人工确认。 |
-| 早期视觉 | [localization/](../localization/) | 历史试验版本，当前入口不同时调用所有机制。 |
+| 第四代视觉 | [ONNXVisionAdapter](../localization/onnx_vision_adapter.py) · [VisionSession](../localization/vision_session.py) | 默认观察入口、棋局同步与动作后复核。 |
+| 第三代视觉 | [YOLO 跟踪](../localization/find_chess_new.py) · [旧版适配器](../localization/legacy_vision_adapter.py) | 标定、棋盘映射与人工确认。当前 `--legacy-pt` 仅支持观察。 |
 | 采集与训练 | [recognition/](../recognition/) | 实拍采集及 YOLO 微调。 |
 | 运动 | [kinematics.py](../kinematics.py)、[control.py](../control.py) | 逆运动学、补偿、插补与抓放转移。 |
 | 硬件 | [hardware.py](../hardware.py)、[config.py](../config.py) | I2C/GPIO、PWM 指令、几何及标定参数。 |
 | 棋盘与决策 | [board.py](../game/board.py)、[ai.py](../game/ai.py) | 运动规则约束、局面编码与走法选择。 |
-| GUI 原型 | [ui_main.py](../ui_main.py) | 按钮控制及视频、虚拟棋盘显示设计；仍需接口联调。 |
+| 图形界面 | [ui_main.py](../ui_main.py) | 视频、棋盘显示及启停控制已接入，仍需实机验证。 |
 
 <a id="vision-history"></a>
 
@@ -66,13 +66,13 @@
 
 课程交付方案把任务简化为定位棋子并跟踪已知开局下的变化，由软件棋盘维持棋子身份。人工确认用于选择比较盘面快照的时刻。
 
-| 机制 | 作用 | 所在代码或版本 |
+| 机制 | 作用 | 第三代实现或早期试验 |
 | :--- | :--- | :--- |
 | 四点单应性 | 将相机坐标映射到列 0–8、行 0–9。 | 当前 `set_black_view`，使用 `cv2.findHomography`。 |
 | 外扩 ROI | 四角点向外延伸 60 px，隔离多数盘外背景与弃子区。 | 当前 `calibrate`、`run`。 |
 | 异步采集 | 后台线程保留最新帧，并请求驱动缓冲长度 1。 | 当前 `VideoStream`，没有零延迟测量保证。 |
 | LAB 通道 CLAHE | 检测前增强局部对比度。 | 当前 `run`，clip limit 3.5、8 × 8 分块。 |
-| 低亮度颜色启发式 | 根据检测框裁剪区推测黑棋朝向。 | 当前 `is_black_piece` 存在下述问题，不是 YOLO 颜色分类模型。 |
+| 自动判向 | 检出至少 8 枚深色棋子后，根据其中心纵坐标均值判断黑方所在侧。 | `is_black_piece` 要求裁剪区中 L < 45 的像素占比超过一半。 |
 | 手动朝向选择 | 指定黑方底线对应图像哪一侧。 | 当前按键 `1`、`2`。 |
 | 河界死区过滤 | 排除映射到河界装饰文字区域的检测。 | 当前阈值 `4.35 < y < 4.65`。 |
 | 双置信度门槛 | 新轨迹需 0.50，已有轨迹可保留至 0.20。 | 当前检测与跟踪逻辑。 |
@@ -81,24 +81,24 @@
 | 轨迹能量 | 检出 +40、漏检 −15，能量大于 50 时计入。 | 当前 `piece_energy`。 |
 | 历史众数 | 从最近 12 帧轨迹中选择最常见棋盘位置。 | 当前 `piece_history`、`Counter`。 |
 | 数量与确认 | 允许预期数量或少一枚；空格确认走棋，初始化需超过 10 个稳定样本。 | 当前 `run`。缓冲容量 35 不等于每步都执行 35 帧投票。 |
-| 占位与 ID 差分 | 从消失位置和 ID 变化推断起终点。 | 当前 `main.py` 的 `VisionAdapter.report_and_compare`。 |
-| 运动期间抑制 | 机械臂运动时阻止走法上报，结束后重建基准。 | 当前适配器与调度器；摄像头仍持续采集。 |
-| GUI 坐标倍率 | 把 640 × 360 显示点击放大两倍，对应预期的 1280 × 720 输入。 | `ui_main.py`，依赖实际尺寸及正确的显示映射。 |
+| 占位与 ID 差分 | 从消失位置和 ID 变化推断起终点。 | `legacy_vision_adapter.py` 中的 `VisionAdapter.report_and_compare`。 |
+| 运动期间抑制 | 机械臂运动时阻止走法上报，结束后重建基准。 | 课程原型，摄像头持续采集。 |
+| GUI 标定点击 | 按显示区域和原始帧尺寸换算点击位置，扣除留白偏移。 | `ui_main.py` 忽略图像区域外的点击。 |
 | MOG2 手部运动检测 | 背景差分与运动区域门控。 | 较早 `localization/find_chess.py`，不在当前 V15.4 主路径。 |
 | 快速位移旁路 | 平方距离大于 2500 时跳过平滑。 | 历史本地 `find2.txt`，当前 V15.4 未采用。 |
-| 曝光与标定保存 | DirectShow/gain 设置及标定持久化试验。 | 历史本地版本；当前主入口重新标定。 |
+| 曝光与标定保存 | DirectShow/gain 设置及标定持久化试验。 | 历史本地版本；第三代入口重新标定。 |
 
 按版本列出机制，可以保留技术积累而不混淆运行路径。ROI 不能排除区域内部的全部干扰，时序稳定也不保证每次吃子都能正确恢复身份。
 
 ### 第四代：校正后的棋盘网格分类
 
-研发方向是先估计角点，再对归一化棋盘分类：
+参考训练流程和第四代推理共用校正后的棋盘网格。前两步说明合成训练数据的准备方式。
 
 1. 准备本项目棋子图像及空盘图像。
 2. 向交点合成棋子并同步更新标签。
 3. 使用基于 RTMPose/MMPose 的模型估计四角点并校正透视。
 4. 使用 Swin Transformer V2 与空间 neck/head，对 90 个交点进行 16 状态分类：红黑各七类、空位及其他/障碍物。
-5. 先评估独立图像和连续序列，再把状态变化接入棋局与运动控制。
+5. 将识别盘面与棋局同步，动作后使用新帧复核预期局面。
 
 参考实现为基于 OpenMMLab 的 [TheOne1006/chinese-chess-recognition](https://github.com/TheOne1006/chinese-chess-recognition)。其中 `CChessMixSinglePngCls`、`CChess10_9Neck`、`CChessTableHead` 提供相关实现示例。本项目的数据准备、适配、训练和评估，应具体说明团队在这些基础上完成的工作。
 
@@ -256,7 +256,7 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 ### 整机调度与状态一致性
 
-`main.py` 的视觉线程通过 `move_queue` 提交人类走法。机器人走法先检查规则并派发动作，仅在动作指令序列成功返回后提交软件棋盘和吃子计数；失败时停止，不恢复视觉上报，需人工核对实际棋盘。每段插补在发送前预检全部逆解点；这不能保证整个吃子序列原子完成。
+`main.py` 默认仅观察。第四代控制流程通过 `move_queue` 接收人类走法。机械臂报告执行成功后，`VisionSession` 使用动作结束后采集的新帧，核对整盘布局及目标棋子的中心偏差。两项均通过后，`commit_robot_move` 才更新棋局。复核失败时停止，等待人工核对实物。
 
 <a id="validation"></a>
 
@@ -271,7 +271,7 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 | 颜色与方向 | 亮度比例改为单通道像素数之比。 | 黑白合成图通过；真实光照及方向仍需测试。 |
 | GUI | 视频回调、元组棋盘、点击映射及停止路径已接通。 | 未进行实际相机/Qt 联调。 |
 | 可达性 | `tools/calc_reach.py` 复用当前坐标变换及逆解。 | 仅几何计算；不能认证舵机行程、碰撞或全盘落子。 |
-| 动作结果 | 逆解预检、驱动异常传播、成功返回后提交软件走法。 | 指令成功不是落点传感确认；失败后需人工恢复。 |
+| 第四代动作结果 | 指令成功且视觉复核通过后更新棋盘。 | 已通过仿真，实物落点仍需验证。 |
 
 2026-10 维护修订：修复黑棋亮度比例、GUI 视频与元组棋盘显示；规则过滤增加己方将帅受攻击及将帅照面检查。动作段先做逆解预检，驱动失败向上传播，动作指令成功返回后才提交机器人软件走法；失败后停止并要求人工核对实物。软件停止不等于硬件断电。7 项离线回归测试通过，未连接相机、CH347 或机械臂，未重测历史成功率。
 

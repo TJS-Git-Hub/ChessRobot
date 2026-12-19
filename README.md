@@ -16,7 +16,7 @@ The course prototype uses **human-confirmed moves**. Its vision development prog
 
 [Watch the full physical demonstration](https://www.bilibili.com/video/BV1aXLn6HEQd): magnetic pickup, transfer, and placement on the course prototype.
 
-## System architecture
+## Course prototype architecture
 
 ```mermaid
 flowchart LR
@@ -71,14 +71,14 @@ The decision module maintains the software board and turns detected human moves 
 
 Historical decision code also contains supervised learning from board-state/move pairs extracted from game records. The technical notes distinguish that training path from current inference and explain rule coverage. [Decision network, training, and integration](docs/technical-notes.en.md#game-decision)
 
-## How the modules work together
+## Coordination in the course prototype
 
 1. **Perception and confirmation:** the vision thread keeps capturing frames. After human confirmation, board differences produce source/destination coordinates for the move queue.
 2. **State and decision:** the main thread converts coordinates, checks and applies the human move, then asks the rule module and decision network for a response.
 3. **Physical execution:** validate the robot move, suppress visual reports, and execute the transfer or capture. Commit the software move and piece count only after the command sequence returns successfully; stop on failure for manual physical reconciliation.
 4. **Next turn:** after the motion sequence returns, the expected piece count and vision baseline are updated before waiting for the human again.
 
-Coordination relies on software state and command sequencing. Agreement with the physical board still requires hardware validation. [Orchestration and validation boundaries](docs/technical-notes.en.md#system-coordination)
+The Gen4 candidate adds a check before committing a robot move. A new frame must match the expected board and show the target piece within tolerance. This path has been tested in simulation. Camera and arm validation is pending. [Coordination and verification](docs/technical-notes.en.md#system-coordination)
 
 ## Team contributions
 
@@ -100,7 +100,7 @@ Reports, slides, and oral presentations were shared by all four members. Module 
 | Vision data collection | Team-reported 620 annotated physical images across two board backgrounds. | Describes dataset preparation, not model accuracy; raw training data are not fully included in this repository. |
 | Fourth-generation vision | 180 checks passed for the November 2026 offline candidate. | Covers observation, state synchronization and post-move frame checks. Physical validation is pending. |
 
-The course prototype requires a standard opening, four-corner calibration, manual orientation selection, and human move confirmation. Capture tracking, GUI interfaces, reach, and motion-result handling are documented together under [implementation and reproduction boundaries](docs/technical-notes.en.md#validation).
+The course prototype requires a standard opening, four-corner calibration and human move confirmation. The brightness-based orientation estimate can be overridden with `1` or `2`. Capture tracking, GUI interfaces, reach, and motion-result handling are documented together under [implementation and reproduction boundaries](docs/technical-notes.en.md#validation).
 
 ## Quick start
 

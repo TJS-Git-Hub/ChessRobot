@@ -3,20 +3,20 @@
 [简体中文](technical-notes.zh-CN.md) · **English** · [日本語](technical-notes.ja.md) · [Project overview](../README.md)
 
 **On this page:** [Vision](#vision-history) · [Models](#mathematical-models) · [Motion](#motion-hardware) · [Decision](#game-decision) · [Validation](#validation) · [Gallery](#hardware-gallery)
-This document explains design choices, algorithms, and evidence. It distinguishes the course prototype, historical experiments, and fourth-generation development. Runtime instructions are in the [setup guide](setup.en.md).
+For Gen4, see the [runbook in Chinese](vision-readiness.zh-CN.md). The [setup guide](setup.en.md) covers the earlier course prototype.
 
 ## Implementation map
 
 | Component | Code | Responsibility |
 | :--- | :--- | :--- |
 | Orchestration | [main.py](../main.py) | Coordinate conversion, vision adapter, queue, turns, and suppression of reports during motion. |
-| Current vision | [find_chess_new.py](../localization/find_chess_new.py) | YOLO tracking, calibration, grid mapping, stabilization, and confirmation. |
-| Earlier vision | [localization/](../localization/) | Experimental variants, not all invoked by the current entry point. |
+| Gen4 vision | [ONNXVisionAdapter](../localization/onnx_vision_adapter.py) · [VisionSession](../localization/vision_session.py) | Default observation path, board synchronization and post-move checks. |
+| Gen3 vision | [YOLO tracking](../localization/find_chess_new.py) · [Legacy adapter](../localization/legacy_vision_adapter.py) | Calibration, grid mapping and manual confirmation. `--legacy-pt` supports observation only. |
 | Acquisition and training | [recognition/](../recognition/) | Physical-image collection and YOLO fine-tuning. |
 | Motion | [kinematics.py](../kinematics.py), [control.py](../control.py) | IK, compensation, interpolation, and pickup/transfer. |
 | Hardware | [hardware.py](../hardware.py), [config.py](../config.py) | I2C/GPIO, PWM commands, geometry, and calibration. |
 | Board and decision | [board.py](../game/board.py), [ai.py](../game/ai.py) | Movement constraints, state encoding, and move selection. |
-| GUI prototype | [ui_main.py](../ui_main.py) | Controls and intended video/board displays; integration work remains. |
+| GUI | [ui_main.py](../ui_main.py) | Video, board display, start and stop controls. Hardware validation is pending. |
 
 <a id="vision-history"></a>
 
@@ -66,13 +66,13 @@ Some records were copied into `TianProject` and must not be counted as independe
 
 The course-delivery approach simplified recognition to locating pieces and following changes from a known opening. The software board maintains character identities. Human confirmation selects the moment for comparing physical board snapshots.
 
-| Mechanism | Function | Code or version |
+| Mechanism | Function | Gen3 implementation or earlier experiment |
 | :--- | :--- | :--- |
 | Four-point homography | Map camera coordinates to columns 0–8 and rows 0–9. | Current `set_black_view`, `cv2.findHomography`. |
 | Expanded ROI | Exclude most off-board background and captured-piece areas; extend corners outward by 60 pixels. | Current `calibrate` and `run`. |
 | Asynchronous capture | Keep the latest frame in a background thread; request driver buffer size 1. | Current `VideoStream`; no guaranteed zero-latency measurement. |
 | LAB-channel CLAHE | Enhance contrast before detection. | Current `run`, clip limit 3.5, 8 × 8 tiles. |
-| Low-luminance heuristic | Intended black-piece orientation estimation from cropped detections. | Current `is_black_piece`; issue below. Not a YOLO color model. |
+| Orientation estimate | Use the mean vertical position of at least eight dark pieces to select the black side. | `is_black_piece` requires L < 45 in more than half of the cropped pixels. |
 | Manual orientation | Select which edge represents the black baseline. | Current keys `1` and `2`. |
 | River-band rejection | Reject detections in the decorative river gap. | Current `4.35 < y < 4.65`. |
 | Confidence thresholds | Require 0.50 for new tracks and retain existing tracks from 0.20. | Current detector/tracker logic. |
@@ -81,24 +81,24 @@ The course-delivery approach simplified recognition to locating pieces and follo
 | Track energy | Detection +40, miss −15, active above 50. | Current `piece_energy`. |
 | History voting | Select the most frequent grid position from a 12-frame history. | Current `piece_history` and `Counter`. |
 | Count and confirmation | Accept expected count or one fewer; submit after Space. Initialization requires more than 10 stable samples. | Current `run`. Buffer capacity 35 is not a 35-frame vote on every move. |
-| Occupancy/ID difference | Infer source/destination from missing positions and changed track IDs. | Current `VisionAdapter.report_and_compare` in `main.py`. |
-| Motion-time suppression | Block reports and reset the baseline after arm motion. | Current adapter/orchestrator; camera capture continues. |
-| GUI coordinate scaling | Double clicks from a 640 × 360 display for intended 1280 × 720 input. | `ui_main.py`; depends on those dimensions and correct display mapping. |
+| Occupancy/ID difference | Infer endpoints from missing positions and changed track IDs. | `VisionAdapter.report_and_compare` in `legacy_vision_adapter.py`. |
+| Motion-time suppression | Block move reports during motion and reset the baseline afterwards. | Course prototype. The camera continues capturing frames. |
+| GUI calibration clicks | Map clicks inside the displayed image to source pixels using the frame dimensions and display margins. | `ui_main.py` ignores clicks outside the image. |
 | MOG2 hand-motion detection | Background subtraction and motion-region gating. | Earlier `localization/find_chess.py`, not current V15.4. |
 | Fast-displacement bypass | Reset smoothing above squared displacement 2500. | Historical local `find2.txt`, absent from current V15.4. |
-| Exposure and persistence | DirectShow/gain settings and saved calibration experiments. | Historical local variants; current entry point recalibrates. |
+| Exposure and persistence | DirectShow/gain settings and saved calibration experiments. | Historical local variants; the Gen3 entry point recalibrates. |
 
 The table preserves useful experiments without implying they all run together. ROI masks cannot reject every distraction inside the polygon, and temporal filtering cannot guarantee correct identity after every capture.
 
 ### Generation 4 — Rectified board and grid classification
 
-The development direction combines corner estimation with classification of a normalized board:
+The reference training workflow and the Gen4 inference path share the same rectified grid. Steps 1–2 describe synthetic data preparation.
 
 1. Prepare project-specific piece images and empty-board images.
 2. Composite pieces onto intersections and update labels.
 3. Estimate four corners with an RTMPose/MMPose-based model and rectify perspective.
 4. Use Swin Transformer V2 and a spatial neck/head to classify 90 intersections into 16 states: seven red types, seven black types, empty, and other/obstacle.
-5. Evaluate independent images and sequences before connecting state changes to game logic and motion.
+5. Synchronize the recognized board with the game and verify the expected position on a fresh frame after a move.
 
 The reference is [TheOne1006/chinese-chess-recognition](https://github.com/TheOne1006/chinese-chess-recognition), built on OpenMMLab. `CChessMixSinglePngCls`, `CChess10_9Neck`, and `CChessTableHead` provide relevant implementation examples. Project-specific data, adaptation, training, and evaluation should identify the team's changes separately from these components.
 
@@ -256,7 +256,7 @@ That historical file is not distributed in this repository. Its layer names and 
 
 ### Orchestration and state consistency
 
-In `main.py`, the vision thread submits human moves through `move_queue`. A robot response is validated and dispatched before its software move and capture count are committed. Failure stops operation and leaves visual reporting suppressed until the physical board is inspected. Each interpolation segment preflights all IK points; this does not make a complete capture sequence atomic.
+`main.py` starts in observation mode. In the Gen4 control loop, human moves arrive via `move_queue`. After the arm reports success, `VisionSession` checks a frame captured after motion ended. The grid must match the expected board and the target center must be within tolerance before `commit_robot_move` updates the game. A failed check stops play for manual reconciliation.
 
 <a id="validation"></a>
 
@@ -271,7 +271,7 @@ Dataset counts and historical behavior reflect team records. This repository doe
 | Color/orientation | Brightness ratio uses single-channel pixel counts. | Synthetic black/white images pass; real lighting and orientation remain untested. |
 | GUI | Frame callback, tuple board, click mapping and stop path are wired. | No live camera/Qt integration test. |
 | Reach | `tools/calc_reach.py` reuses the active coordinate mapping and IK. | Geometry only; no certification of servo limits, collision clearance or full-board placement. |
-| Motion outcome | Segment IK preflight, driver error propagation and commit after command completion. | No placement sensor confirmation; failure needs manual recovery. |
+| Gen4 motion outcome | Command completion and visual verification precede the board update. | Tested in simulation. Physical placement still needs validation. |
 
 Maintenance revision (2026-10): fixed the black-pixel ratio, GUI video and tuple-based board display; move filtering now rejects self-check and facing generals. Each interpolation segment is checked by IK before dispatch, driver failures propagate, and robot moves are committed to the software board only after the command sequence returns successfully. Failure stops operation and requires physical inspection. A software stop does not cut hardware power. Seven offline regression tests pass; no camera, CH347 or robot was connected and historical placement results were not remeasured.
 
