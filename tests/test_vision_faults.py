@@ -75,6 +75,36 @@ class TestAsynchronousSafety(unittest.TestCase):
         self.assertIsNone(adapter.get_snapshot())
 
 
+class TestMotionGuard(unittest.TestCase):
+    def test_motion_suppresses_inference_but_latches_sensor_faults(self):
+        camera = FakeCamera(board_to_grid(ChessBoard().snapshot()))
+        frame = CameraFrame(1, 10., camera.image)
+        good = HandObservation(1, 10., 10., 0, 0.)
+        for packet, hand in [
+                (None, good), (CameraFrame(1, 9., camera.image), good), (frame, None),
+                (frame, HandObservation(1, 9., 9., 0, 0.)),
+                (frame, HandObservation(1, 10., 10., 1, 0.))]:
+            with self.subTest(missing=packet is None, hand=hand):
+                vision = ONNXVisionAdapter(FakeRecognizer(camera), clock=Clock(),
+                                           headless=True, require_hand_check=True)
+                self.addCleanup(vision.close)
+                vision.session.mode = 'MOVING'
+                vision.session.action = {'token': 'test'}
+                vision.process_packet(frame, hand_record=good)
+                self.assertIsNone(vision.error)
+                with self.assertRaises(RuntimeError):
+                    vision.process_packet(packet, hand_record=hand)
+                self.assertEqual(vision.session.mode, 'STOPPED')
+                self.assertIsNone(vision.session.action)
+                with self.assertRaises(ValueError):
+                    vision.finish_action('test')
+
+    def test_placeholder_never_qualifies_as_measured(self):
+        for name in ('unverified-config-dimensions', 'EXAMPLE-UNVERIFIED-COPY-AND-MEASURE', ' ', None):
+            with self.assertRaises(ValueError):
+                VisionCalibration(calibrated=True, calibration_id=name)
+
+
 class TestActionFailures(unittest.TestCase):
     def test_stop_after_pickup_plan_prevents_motor_command(self):
         app,camera,robot=self.setup_app()

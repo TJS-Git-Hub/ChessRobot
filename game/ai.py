@@ -79,7 +79,7 @@ class ChessAI:
         if candidate_filter is not None:
             valid_moves = [m for m in valid_moves if candidate_filter(m)]
             if not valid_moves:
-                raise RuntimeError("No legal move fits the configured motion limits")
+                raise RuntimeError("No legal move passes the motion and immediate check-response constraints")
 
         # 如果没有模型，直接随机退化处理
         if not self.model_loaded:

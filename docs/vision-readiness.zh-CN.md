@@ -38,7 +38,7 @@ python -m pip install -r requirements-vision-live.txt
 手部模型使用 MediaPipe `hand_landmarker.task`，相机入口必须明确提供其路径。已经存在的模型可以直接复用：
 
 ```powershell
-$visionHandModel = 'C:\Users\Liu\.codex\cache\tasks\01a16c6a-vision-audit-20261104\live_camera_check\hand_landmarker.task'
+$visionHandModel = 'D:\模型目录\hand_landmarker.task'  # 改成实际文件路径
 $visionRun = Join-Path $env:USERPROFILE ('.codex\cache\tasks\chessrobot-vision-' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
 ```
 
@@ -115,6 +115,8 @@ python -B tools/vision_debug.py --camera 2 --hand-model $visionHandModel --outpu
 用尺或独立标记测量多处棋子真实圆心，向前/后/左/右人为偏移，核对像素方向、mm 比例、误差和拒绝率。还要检查边缘棋子和棋子顶面视差。本次离线圆心测试不能替代这些步骤。
 
 ## 主程序、GUI 与后续受控运动
+
+硬件模式还会预检对方下一手将军后的解将路径，排除有合法解将却全部越限的候选。运动中暂停盘面识别，继续检查相机和手部状态。检测到手、画面中断或检查超时会停止下发，棋局保持在上次确认的位置。相机帧最长间隔为 0.60 秒，手部结果最长保留 0.50 秒。运动时棋盘边界不可靠，任意手部检出均触发停止。异常后人工核对盘面和机械臂位置，再重新启动。标定记录须填写非占位标识。
 
 仅观察的主程序和 GUI：
 

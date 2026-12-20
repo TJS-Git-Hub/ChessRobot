@@ -40,7 +40,10 @@ class VisionCalibration:
             if values and (len(values)!=n or not np.isfinite(values).all() or np.any(np.diff(values)<=0)
                            or abs(values[0])>1e-6 or abs(values[-1]-span)>1e-3):
                 raise ValueError('Grid distances must increase from zero to full span')
-        if self.calibrated and not self.calibration_id.strip():raise ValueError('Verified calibration needs an identifier')
+        if self.calibrated and (not isinstance(self.calibration_id, str) or
+                not self.calibration_id.strip() or self.calibration_id.strip().lower().startswith(
+                    ('unverified', 'example', 'placeholder'))):
+            raise ValueError('Verified calibration needs a measured, non-placeholder identifier')
         if any(len(value)>0 for value in (self.camera_matrix,self.distortion,self.image_size)):
             matrix=np.asarray(self.camera_matrix,float)
             if (matrix.shape!=(3,3) or not np.isfinite(matrix).all() or matrix[0,0]<=0 or matrix[1,1]<=0

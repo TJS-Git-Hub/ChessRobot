@@ -34,7 +34,7 @@
 并采用 Swin Transformer2 网络架构，将最终生成特征图 10x9x16，来预测棋局信息。
 
 
-![Figure 1](assets/flow.jpg)
+![Figure 1](flow.jpg)
 
 
 # 背景
@@ -63,7 +63,7 @@
 1. 基于文字识别，效果并不理想。
 2. YOLO, 需要不同角度，不同大小的棋子，需要大量多样的数据。
 3. 使用 LineNet 模型，通过 棋盘的直线检测。
-  - ![Figure 3](assets/detected_lines.png)
+  - 原文图 3（直线检测示意）未随参考页归档。
   - 但象棋的棋子是在线上的，会干扰直线的预测
 
 
@@ -221,8 +221,7 @@ todo:
 | 17 | 0 | 0 | 0 |
 
 
-| 具体
-[sota对比](/docs/sota_comparison.md)
+原文的 SOTA 对比表未随参考页归档。
 
 
 
@@ -244,7 +243,7 @@ todo:
 # 附录
 
 - [End-to-End Chess Recognition](https://arxiv.org/html/2310.04086?_immersive_translate_auto_translate=1)
-- [RTMPose]()
+- RTMPose
 
 
 ## 源码
@@ -273,4 +272,4 @@ pip install -e .
 
 - 示例图像
 
-![result](assets/demo001_result.png)
+![result](demo001_result.png)

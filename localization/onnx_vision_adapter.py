@@ -54,6 +54,7 @@ class ONNXVisionAdapter:
         self.hand_model=hand_model;self.require_hand_check=require_hand_check;self.headless=headless
         self.measure_all=measure_all;self.enable_tracking=enable_tracking;self.ui_callback=None
         self.allow_control=allow_control
+        self._hand_worker = None
         self.last_result=None;self.last_observation=None;self.motion_threshold=motion_threshold
         self.last_published_packet=None
 
@@ -112,16 +113,53 @@ class ONNXVisionAdapter:
             packet=CameraFrame(frame_id,captured_at,frame)
         return self.process_packet(packet,hand_record=hand_record,motion_reason=motion_reason)
 
+    def _guard_motion(self, packet, hand):
+        # The robot itself moves in the image. Suppress piece inference only.
+        # No reliable board polygon is available while the tracker is fenced.
+        now = self.clock()
+        reason = self.error
+        if not reason:
+            if self.stopped or self.session.closed:
+                reason = 'Vision stopped during motion'
+            elif packet is None or not 0 <= now - packet.captured_at <= .60:
+                reason = 'Camera missing or expired during motion'
+            elif hand is None and self.require_hand_check:
+                reason = 'Missing hand check during motion'
+            elif hand is not None and not 0 <= now - hand.captured_at <= .50:
+                reason = 'Hand check expired during motion'
+            elif hand is not None and hand.count:
+                reason = 'Hand detected during motion'
+        if reason:
+            with self.session.condition:
+                self.error = reason
+                self.session.mode = 'STOPPED'
+                self.session.action = None
+                self.session.verification = None
+                self.session.invalidate(reason)
+            raise RuntimeError(reason)
+
+    def check_motion(self, stream):
+        """Check latest sensor data from the command thread, even if preview stalls."""
+        worker = self._hand_worker
+        if worker and worker.error:
+            self.error = worker.error
+        self._guard_motion(None if getattr(stream, 'stopped', False) else stream.read(),
+                           worker.read() if worker else None)
+
     def process_packet(self,packet,*,hand_record=None,motion_reason=None):
         with self._process_lock:
             now=self.clock();generation=self.session.generation
             if packet is None:
+                if self.session.mode == 'MOVING':
+                    self._guard_motion(None, hand_record)
                 self.session.invalidate('Camera disconnected');self.gate.invalidate('Camera disconnected');self.tracker.clear();return None
             self._last_capture_id=max(self._last_capture_id,packet.frame_id)
             if self.stopped or self.session.closed:return None
             if generation!=self._generation:
                 self.gate.invalidate(self.session.reason);self.tracker.clear();self._generation=generation
-            if self.session.mode=='MOVING':return None
+            if self.session.mode == 'MOVING':
+                self._guard_motion(packet, hand_record)
+                return None
             if packet.frame_id<=self._seen_frame:
                 if now-packet.captured_at>.60:self.session.invalidate('Camera frame expired')
                 return None
@@ -212,6 +250,7 @@ class ONNXVisionAdapter:
             if self.require_hand_check:
                 if self.hand_model is None:raise RuntimeError('Live integration requires --hand-model')
                 hands=LatestHands(stream,HandCheck(self.hand_model)).start()
+                self._hand_worker = hands
             while not self.stopped and not self.session.closed:
                 if getattr(stream,'stopped',False):break
                 packet=stream.read()
@@ -241,6 +280,7 @@ class ONNXVisionAdapter:
         except Exception as exc:
             self.error=str(exc);self.session.invalidate('Vision stopped: '+str(exc));raise
         finally:
+            self._hand_worker = None
             if hands:hands.close()
             self.close()
 

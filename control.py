@@ -136,12 +136,14 @@ class ChessArmController:
             origin = target
         return commands
 
-    def _run(self, route, before_motion=None):
+    def _run(self, route, before_motion=None, motion_guard=None):
         commands = self._compile(route)
         if before_motion is not None:
             before_motion()
         for point, value, delay in commands:
             self._check_stop()
+            if motion_guard is not None:
+                motion_guard()
             if point is not None:
                 self._send(point, value)
             elif value is not None:
@@ -203,13 +205,13 @@ class ChessArmController:
         return True
 
     def pick_and_place(self, start, end, start_offset=(0.0, 0.0), end_offset=(0.0, 0.0),
-                       return_to_wait=True, before_motion=None):
-        return self._run(self._route(start, end, start_offset, end_offset, return_to_wait), before_motion)
+                       return_to_wait=True, before_motion=None, motion_guard=None):
+        return self._run(self._route(start, end, start_offset, end_offset, return_to_wait), before_motion, motion_guard)
 
     def capture(self, start, end, target_offset=(0.0, 0.0), start_offset=(0.0, 0.0),
-                return_to_wait=True, before_motion=None):
+                return_to_wait=True, before_motion=None, motion_guard=None):
         route = self._route(start, end, start_offset, (0.0, 0.0), return_to_wait, target_offset)
-        return self._run(route, before_motion)
+        return self._run(route, before_motion, motion_guard)
 
     def shutdown(self):
         if self._closed:

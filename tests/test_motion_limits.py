@@ -92,6 +92,34 @@ class MotionLimits(unittest.TestCase):
                 ai.get_best_move(candidate_filter=lambda _: False)
             self.assertFalse(self.hw.pulses or self.hw.magnets)
 
+    def test_interlock_interrupts_active_route(self):
+        def stop_after_first_point():
+            if self.hw.pulses:
+                raise RuntimeError("sensor fault")
+        with self.assertRaisesRegex(RuntimeError, "sensor fault"):
+            self.arm.pick_and_place("a0", "a1", motion_guard=stop_after_first_point)
+        self.assertEqual(len(self.hw.pulses), 4)
+        self.assertFalse(self.hw.magnets)
+
+    def test_avoid_stranding_arm_after_cannon_check(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        for first, unsafe, check in [('1715', '2324', '1545'), ('7775', '6364', '7545')]:
+            board = ChessBoard()
+            board.make_move(first)
+            original = board.snapshot()
+            controller = Mock(board=board, stop_event=threading.Event())
+            accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+            self.assertFalse(accepts(unsafe))
+            self.assertTrue(accepts('4344'))
+            self.assertEqual(board.snapshot(), original)
+            self.assertEqual(board.move_history, [first])
+            self.assertFalse(self.hw.pulses or self.hw.magnets)
+            board.make_move(unsafe)
+            board.make_move(check)
+            self.assertTrue(board.is_in_check(False))
+            self.assertEqual(len(board.get_all_legal_moves(False)), 6)
+
     def test_mate_and_stalemate(self):
         board = ChessBoard()
         self.assertEqual(board.check_game_over(), '')

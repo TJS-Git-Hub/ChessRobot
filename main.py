@@ -151,6 +151,42 @@ class ChessRobotOrchestrator:
             self.arm=ChessArmController(auto_home=False)
         return self.arm
 
+    def _hardware_filter(self, planner):
+        # Only simulate on private boards. Each nominal route returns to WAIT.
+        cells = self.board.snapshot()
+        reachable = {}
+
+        def fits(position, move):
+            _, _, x, y = map(int, move)
+            capture = position[y][x] is not None
+            key = (move, capture)
+            if key not in reachable:
+                start, end = Coord.game_move_to_vision_move(move)
+                reachable[key] = planner.can_plan(start, end, capture)
+            return reachable[key]
+
+        def feasible(candidate):
+            if self.stop_event.is_set() or not fits(cells, candidate):
+                return False
+            after = ChessBoard()
+            after.board = [row[:] for row in cells]
+            after.red_turn = False
+            after.make_move(candidate)
+            # Avoid a response that allows an immediate check whose legal
+            # evasions are all outside arm limits. Checkmate stays a game result.
+            for reply in after.get_all_legal_moves(True):
+                if self.stop_event.is_set():
+                    return False
+                probe = ChessBoard()
+                probe.board = after.snapshot()
+                probe.make_move(reply)
+                if probe.is_in_check(False):
+                    evasions = probe.get_all_legal_moves(False)
+                    if evasions and not any(fits(probe.board, m) for m in evasions):
+                        return False
+            return True
+        return feasible
+
     def _robot_move(self):
         from localization.vision_session import VerificationStatus
         if self.observation_only:raise RuntimeError('Observation-only mode cannot command a robot')
@@ -163,11 +199,7 @@ class ChessRobotOrchestrator:
                 raise RuntimeError('Hardware mode requires loaded decision weights')
             # Rank only feasible moves. Keep CH347 closed until fresh vision is available.
             planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
-            cells = self.board.snapshot()
-            def feasible(candidate):
-                start, end = Coord.game_move_to_vision_move(candidate)
-                return planner.can_plan(start, end, cells[int(candidate[3])][int(candidate[2])] is not None)
-            move = self.ai.get_best_move(candidate_filter=feasible)
+            move = self.ai.get_best_move(candidate_filter=self._hardware_filter(planner))
         else:
             move=self.ai.get_best_move()
         if not move:return False
@@ -187,13 +219,19 @@ class ChessRobotOrchestrator:
             def check_fresh():
                 if self.stop_event.is_set() or self.vision.clock() > plan.get('expires_at',float('inf')):
                     raise RuntimeError('Stopped or expired during trajectory preflight')
-            guard = {'before_motion': check_fresh} if getattr(self, 'enable_hardware', False) else {}
+            def monitor():
+                if self.stop_event.is_set():
+                    raise RuntimeError('Motion cancelled')
+                self.vision.check_motion(self.vs)
+            guard = {'before_motion': check_fresh, 'motion_guard': monitor} if self.enable_hardware else {}
             start_offset=plan['offsets'][source]
             if capture:
                 success=arm.capture(source,target,start_offset=start_offset,target_offset=plan['offsets'][target],**guard)
             else:
                 success=arm.pick_and_place(source,target,start_offset=start_offset,end_offset=(0.,0.),**guard)
             if success is not True:raise RuntimeError('Robot did not report successful command completion')
+            if self.enable_hardware:
+                monitor()
             packet=self.vs.read()
             barrier=packet.frame_id if packet is not None and hasattr(packet,'frame_id') else None
             self.vision.finish_action(plan['token'],barrier)
@@ -201,11 +239,14 @@ class ChessRobotOrchestrator:
                 timeout=self.verification_timeout,stop_event=self.stop_event)
             if self.last_verification['status']!=VerificationStatus.SUCCESS.value:
                 raise RuntimeError('Post-action verification: '+str(self.last_verification))
+            if self.stop_event.is_set() or getattr(self.vision, 'error', None):
+                raise RuntimeError('Stopped before robot move commit')
             self.vision.session.commit_robot_move(plan['token'],self.board,move)
             self.piece_count=sum(p is not None for row in self.board.snapshot() for p in row)
             return True
         except Exception as exc:
-            self.error=str(exc);self.stop_event.set();self.vision.session.invalidate('Action failed: '+str(exc))
+            self.error=getattr(self.vision, 'error', None) or str(exc)
+            self.stop_event.set();self.vision.session.invalidate('Action failed: '+self.error)
             if self.arm is not None:
                 try:self.arm.request_stop()
                 except Exception as stop_error:self.error+='; stop request failed: '+str(stop_error)
