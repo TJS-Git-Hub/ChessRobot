@@ -218,13 +218,17 @@ class ChessRobotOrchestrator:
         before = self.board.snapshot()
         feasible = self._hardware_filter(planner)
         check_setups = len(self.board.move_history) != 1
-        blocked = set()
+        blocked_source = blocked_target = None
+
+        def excluded(move):
+            return move[:2] == blocked_source or move[2:] == blocked_target
+
         for _ in range(2):
             if self.stop_event.is_set():
                 raise RuntimeError('Stopped before move selection')
             # Preserve the normal legality, check-response and quiet-setup filters.
             move = self.ai.get_best_move(
-                candidate_filter=lambda m: m[:2] not in blocked and feasible(m),
+                candidate_filter=lambda m: not excluded(m) and feasible(m),
                 candidate_preference=lambda m: feasible(m, checks=2, quiet=check_setups),
                 fallback_preference=(lambda m: feasible(m, checks=2)) if check_setups else None,
             )
@@ -232,17 +236,27 @@ class ChessRobotOrchestrator:
                 return None, None
             if self.stop_event.is_set() or self.board.snapshot() != before:
                 raise RuntimeError('Stopped or board changed before pickup')
-            if move[:2] in blocked or not self.board.is_move_valid(move):
+            if excluded(move) or not self.board.is_move_valid(move):
                 raise RuntimeError('Invalid hardware candidate')
             source, target = Coord.game_move_to_vision_move(move)
             x, y = map(int, move[2:])
             capture = before[y][x] is not None
 
             def preflight(offsets):
+                nonlocal blocked_source, blocked_target
                 if self.stop_event.is_set():
                     raise RuntimeError('Stopped before measured preflight')
                 self.vision.check_motion(self.vs)
                 fits = planner.measured_route_fits(source, target, offsets, capture)
+                if fits is False and blocked_source is None and blocked_target is None:
+                    # A centered victim is a diagnostic dry run only. It must
+                    # never authorize motion or replace the next fresh frame.
+                    if (capture and any(offsets[target]) and
+                            planner.measured_route_fits(source, target,
+                                {source: offsets[source], target: (0., 0.)}, True) is True):
+                        blocked_target = move[2:]
+                    else:
+                        blocked_source = move[:2]
                 if self.stop_event.is_set() or self.board.snapshot() != before:
                     raise RuntimeError('Stopped or board changed during measured preflight')
                 return fits
@@ -252,7 +266,8 @@ class ChessRobotOrchestrator:
                                               preflight=preflight)
             if plan is not None:
                 return move, plan
-            blocked.add(move[:2])
+            if blocked_source is None and blocked_target is None:
+                raise RuntimeError('No measured rejection to justify another pickup')
         raise RuntimeError('Measured routes outside elbow limits; no pickup started')
 
     def _robot_move(self):

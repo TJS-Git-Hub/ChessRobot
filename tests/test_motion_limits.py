@@ -330,6 +330,61 @@ class MotionLimits(unittest.TestCase):
         self.assertEqual(session.mode, 'MOVING')
         self.assertEqual(board.move_history, ['7770'])
 
+    def test_displaced_victim_allows_same_rook_on_a_fresh_frame(self):
+        import threading
+        from main import ChessRobotOrchestrator
+        from localization.vision_session import VisionSession
+
+        for dx in (0., 0.2):
+            with self.subTest(source_dx=dx):
+                board = ChessBoard()
+                grid = [list('.........') for _ in range(10)]
+                grid[0][4], grid[9][3], grid[0][8], grid[1][8] = 'k', 'K', 'C', 'r'
+                board.load_vision_grid(grid, red_turn=False)
+                clock, frames = [10.], []
+                session = VisionSession(clock=lambda: clock[0])
+
+                def publish(timeout=None):
+                    self.assertIsNone(session.action)
+                    self.assertLess(len(frames), 3)
+                    frames.append(set(session.offset_request))
+                    seq = len(frames)
+                    clock[0] += .05
+                    offsets = {sq: dict(valid=True, control_valid=True,
+                                        robot_offset_mm=(1. if sq == 'i0' else dx, 0.),
+                                        frame_id=seq, captured_at=clock[0]) for sq in frames[-1]}
+                    session.publish(dict(grid_chars=grid, conf_grid=[[.99]*9 for _ in range(10)],
+                                         frame_id=seq, captured_at=clock[0]), offsets, session.generation)
+
+                publish()
+                session.synchronize_game(board)
+                app = ChessRobotOrchestrator.__new__(ChessRobotOrchestrator)
+                app.arm, app.board, app.ai = self.arm, board, Mock(model_loaded=True)
+                app.stop_event, app.pickup_timeout = threading.Event(), 2.
+                app.vision, app.vs = Mock(), Mock()
+                app.vision.prepare_action.side_effect = session.request_pick
+                app.ai.get_best_move.side_effect = lambda candidate_filter, **kw: next(
+                    m for m in ('8180', '8182') if candidate_filter(m))
+                with patch.object(session.condition, 'wait', publish):
+                    move, plan = app._prepare_hardware_move()
+                self.assertEqual((move, plan['source_frame']), ('8182', 3))
+                self.assertEqual(frames, [set(), {'i0', 'i1'}, {'i1'}])
+                self.assertEqual(plan['offsets'], {'i1': (dx, 0.)})
+                self.assertFalse(self.hw.pulses or self.hw.magnets or board.move_history)
+
+    def test_only_legal_reply_outside_limits_is_not_a_loss(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        board = ChessBoard()
+        grid = [list('.........') for _ in range(10)]
+        grid[0][4], grid[9][3], grid[3][4] = 'k', 'K', 'R'
+        board.load_vision_grid(grid, red_turn=False)
+        self.assertEqual(board.get_all_legal_moves(False), ['4050'])
+        self.assertFalse(board.check_game_over())
+        app = Mock(board=board, stop_event=threading.Event())
+        self.assertFalse(ChessRobotOrchestrator._hardware_filter(app, self.arm)('4050'))
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
+
     def test_only_one_alternate_and_no_retry_on_driver_or_sensor_failure(self):
         import threading
         from main import ChessRobotOrchestrator

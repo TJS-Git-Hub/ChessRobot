@@ -249,13 +249,19 @@ class ChessBoard:
         limits=dict(zip('KABNRCPkabnrcp',(1,2,2,2,2,2,5)*2))
         if counts['K']!=1 or counts['k']!=1 or any(counts[ch]>n for ch,n in limits.items()):
             raise ValueError('A playable position needs both kings and legal piece counts')
+        home_pawns = set()
         for r,row in enumerate(grid):
             for c,ch in enumerate(row):
                 rr=9-r if ch.isupper() else r
                 if ch.lower()=='k' and not (0<=rr<=2 and 3<=c<=5):raise ValueError('King outside palace')
                 if ch.lower()=='a' and (rr,c) not in {(0,3),(0,5),(1,4),(2,3),(2,5)}:raise ValueError('Advisor outside legal squares')
                 if ch.lower()=='b' and (rr,c) not in {(0,2),(0,6),(2,0),(2,4),(2,8),(4,2),(4,6)}:raise ValueError('Elephant outside legal squares')
-                if ch.lower()=='p' and not (rr>=5 or (rr in (3,4) and c%2==0)):raise ValueError('Pawn outside reachable squares')
+                if ch.lower() == 'p' and rr < 5:
+                    if rr not in (3, 4) or c % 2:
+                        raise ValueError('Pawn outside reachable squares')
+                    if (ch, c) in home_pawns:
+                        raise ValueError('Two uncrossed pawns on the same file')
+                    home_pawns.add((ch, c))
         with self._lock:
             old,turn=self.board,self.red_turn
             self.board=grid_to_board(grid);self.red_turn=bool(red_turn)

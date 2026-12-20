@@ -60,6 +60,23 @@ class TestBoardContract(unittest.TestCase):
         with self.assertRaises(ValueError):board.load_vision_grid(grid)
         self.assertEqual(board.snapshot(),before)
 
+    def test_pawns_cannot_share_a_file_before_crossing_the_river(self):
+        for piece, home, crossed in [('p', (3, 4), (5, 6)), ('P', (5, 6), (3, 4))]:
+            for rows in (home, crossed, (4, 5)):
+                board = ChessBoard()
+                grid = [list('.........') for _ in range(10)]
+                grid[0][4], grid[9][3] = 'k', 'K'
+                grid[rows[0]][0] = grid[rows[1]][0] = piece
+                if rows == home:
+                    before = board.snapshot()
+                    with self.assertRaisesRegex(ValueError, 'uncrossed'):
+                        board.load_vision_grid(grid, red_turn=False)
+                    self.assertEqual(board.snapshot(), before)
+                    self.assertTrue(board.red_turn)
+                    grid[rows[0]][0], grid[rows[0]][2] = '.', piece
+                board.load_vision_grid(grid, red_turn=False)
+                self.assertEqual(board_to_grid(board.snapshot()), grid)
+
     def test_normal_capture_and_multi_change_inference(self):
         grid=board_to_grid(ChessBoard().snapshot());next_grid=moved_grid(grid,'a6','a5')
         self.assertEqual(infer_move(grid,next_grid),('a6','a5','P',False))
