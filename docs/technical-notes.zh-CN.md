@@ -234,6 +234,10 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 硬件模式要求加载 `game/aaa.pth`。PyTorch CNN 在通过名义轨迹检查的合法走法中择优，随机回退仅用于纯软件对局。 加载时检查参数键、形状与数值有限性。
 
+从[历史决策权重](https://github.com/TJS-Git-Hub/ChessRobot/releases/tag/chessnet-legacy-weights-v1)下载 `aaa.pth`，放入 `game/`。该文件供 ChessNet 走法评分使用，与视觉 ONNX 模型分开管理。
+
+SHA-256 · `e02b1875d06d7158f95824a388b73ecfb817f1f39a56bacfedc56651d7f782dc`
+
 ### 局面编码与候选过滤
 
 14 个通道分别表示红黑双方各七类棋子，某类棋子所在交点置 1，其余置 0。每个起点编码为 row × 9 + column，再用 source × 90 + destination 得到动作索引。8,100 是所有起终点组合的大小，包含不符合棋子运动规则的组合。

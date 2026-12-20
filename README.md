@@ -67,7 +67,7 @@ The decision module maintains the software board and turns detected human moves 
 
 - **Board and rules:** a 10 × 9 board stores both sides. Movement constraints include horse-leg and elephant-eye obstruction, river and palace boundaries, and blocked paths; these checks generate candidate moves. A missing general, checkmate or stalemate ends the game.
 - **State and action encoding:** fourteen piece types become a 14 × 10 × 9 tensor. Ninety source and ninety destination intersections define an 8,100-dimensional action space.
-- **Move selection:** Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play.
+- **Move selection:** Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play. [Historical decision weights](https://github.com/TJS-Git-Hub/ChessRobot/releases/tag/chessnet-legacy-weights-v1)
 
 Historical decision code also contains supervised learning from board-state/move pairs extracted from game records. The technical notes distinguish that training path from current inference and explain rule coverage. [Decision network, training, and integration](docs/technical-notes.en.md#game-decision)
 

@@ -234,6 +234,10 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 実機モードでは `game/aaa.pth` が必要です。PyTorch CNN は基準軌道がサーボ制限内に収まる合法手を順位付けします。ランダム選択はソフトウェア上の対局に限ります。 読み込み時にパラメータ名、形状、有限値を検査します。
 
+[過去の対局用モデルの重み](https://github.com/TJS-Git-Hub/ChessRobot/releases/tag/chessnet-legacy-weights-v1)から `aaa.pth` をダウンロードし、`game/` に配置します。これは ChessNet の着手評価用で、視覚認識用の ONNX モデルとは別に管理します。
+
+SHA-256 · `e02b1875d06d7158f95824a388b73ecfb817f1f39a56bacfedc56651d7f782dc`
+
 ### 局面の符号化と候補手の絞り込み
 
 14チャネルは紅黒各7種類に対応し、該当する駒の交点を1、他を0とします。交点はrow × 9 + column、行動はsource × 90 + destinationで符号化します。8,100次元には駒の移動規則に反する始終点の組も含まれます。

@@ -234,6 +234,10 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play. The loader requires matching parameter keys, shapes and finite values.
 
+Download `aaa.pth` from the [Historical decision weights](https://github.com/TJS-Git-Hub/ChessRobot/releases/tag/chessnet-legacy-weights-v1) release and place it in `game/`. The checkpoint belongs to ChessNet and is separate from the ONNX vision models.
+
+SHA-256 · `e02b1875d06d7158f95824a388b73ecfb817f1f39a56bacfedc56651d7f782dc`
+
 ### State encoding and candidate filtering
 
 Fourteen channels represent seven piece types for each side. Occupied intersections are 1 in the matching channel and 0 elsewhere. A square is row × 9 + column; source × 90 + destination gives the action index. The 8,100-dimensional output contains all source/destination pairs, including combinations that violate piece movement rules.

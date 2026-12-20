@@ -127,7 +127,7 @@ GUI 点击“开始视觉观察”。默认不构造机械臂控制器；失去�
 
 第三代 `--legacy-pt` 回退仍保留其原始手动交互，权重必须本地存在。为避免缺少完整盘面及新帧偏置协议的旧接口直接驱动硬件，旧模式仅保留观察/人工流程；未经新协议适配，不开放自动机械臂动作。没有在本轮实测第三代权重推理。
 
-现场启动前，准备与 `game/ai.py` 匹配的 `game/aaa.pth`，确认机械臂处于 (220, 50, 150) mm 待命点。`--confirm-wait-pose` 是操作员确认，不会自动回零。
+现场启动前，将[历史决策权重](https://github.com/TJS-Git-Hub/ChessRobot/releases/tag/chessnet-legacy-weights-v1)下载到 `game/aaa.pth` 并核对 Release 中的 SHA-256，确认机械臂处于 (220, 50, 150) mm 待命点。`--confirm-wait-pose` 是操作员确认，不会自动回零。
 
 ```powershell
 # 先满足上面的视觉、标定、轴向、急停和工作区条件，再考虑运行。
