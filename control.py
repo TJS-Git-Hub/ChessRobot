@@ -2,7 +2,7 @@ import time
 import threading
 import math
 import config
-from hardware import PCA9685Driver
+from hardware import PCA9685Driver, pwm_tick
 from kinematics import KinematicsSolver
 
 
@@ -95,9 +95,10 @@ class ChessArmController:
         if len(pulses) != len(self.CHANNELS):
             raise MotionError("Incomplete servo command")
         for channel, us in zip(self.CHANNELS, pulses):
-            limits = config.SERVO_CONFIG[channel]
-            if not math.isfinite(us) or not limits['min'] <= us <= limits['max']:
-                raise MotionError(f"Channel {channel}: {us:.1f} us outside limits at {point}; no pickup started")
+            try:
+                pwm_tick(channel, us)
+            except ValueError as exc:
+                raise MotionError(f"{exc} at {point}; no pickup started") from exc
         return pulses
 
     def _check_stop(self):

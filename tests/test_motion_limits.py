@@ -90,6 +90,8 @@ class MotionLimits(unittest.TestCase):
             self.assertEqual(ai.get_best_move(candidate_filter=feasible), '0001')
             self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda _: False), '0001')
             self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda m: m == '0002'), '0002')
+            self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda _: False,
+                                              fallback_preference=lambda m: m == '0002'), '0002')
             preferred = Mock(return_value=True)
             self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=preferred), '0001')
             preferred.assert_called_once_with('0001')
@@ -167,6 +169,67 @@ class MotionLimits(unittest.TestCase):
             controller.stop_event.set()
             self.assertFalse(next_turn('4445'))
             self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_second_black_move_anticipates_quiet_setup(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        for line, unsafe, alternative, threat in [
+                ('1715 1214 1585', '4344', '6364', '8580'),
+                ('1715 1214 7774', '4344', '1454', '1565'),
+                ('0908 1215 2625', '0001', '1514', '0838')]:
+            with self.subTest(line=line):
+                board = ChessBoard()
+                for move in line.split():
+                    self.assertTrue(board.is_move_valid(move))
+                    board.make_move(move)
+                controller = Mock(board=board, stop_event=threading.Event())
+                accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+                self.assertTrue(accepts(unsafe, checks=2))
+                self.assertFalse(accepts(unsafe, checks=2, quiet=True))
+                self.assertTrue(accepts(alternative, checks=2, quiet=True))
+                for move in (alternative, threat):
+                    self.assertTrue(board.is_move_valid(move))
+                    board.make_move(move)
+                follow_up = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+                self.assertTrue(any(follow_up(m) for m in board.get_all_legal_moves(False)))
+                self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_tick_limits_precede_all_writes(self):
+        from hardware import PCA9685Driver, pwm_tick
+        driver = PCA9685Driver.__new__(PCA9685Driver)
+        driver.ch347 = Mock()
+        driver.dev_idx, driver.i2c_addr = 0, 0x40
+        for offset in (-1, -1.3, -2):
+            with self.assertRaisesRegex(MotionError, 'Channel 8'):
+                self.arm.pick_and_place('a0', 'a1', start_offset=(offset, 0))
+            self.assertFalse(self.hw.pulses or self.hw.magnets)
+        for us in (679, 680, 682.898, 2501, float('nan')):
+            with self.assertRaises(ValueError):
+                driver.set_pwm_us(8, us)
+        driver.ch347.CH347StreamI2C.assert_not_called()
+        for channel, limits in config.SERVO_CONFIG.items():
+            for us in (limits['ref_us'], limits['max']):
+                tick = pwm_tick(channel, us)
+                self.assertTrue(limits['min'] <= tick * 20000 / 4096 <= limits['max'])
+        driver.set_pwm_us(8, 684)
+        data = driver.ch347.CH347StreamI2C.call_args.args[2]._obj
+        self.assertEqual(data[4] | data[5] << 8, 140)
+
+    def test_startup_failure_closes_only_an_open_device(self):
+        import hardware
+        for method in ('CH347OpenDevice', 'CH347I2C_Set', 'CH347StreamI2C', 'CH347GPIO_Set'):
+            dll = Mock()
+            getattr(dll, method).return_value = -1 if method == 'CH347OpenDevice' else False
+            with patch.object(hardware, 'windll', create=True) as loader, patch('hardware.time.sleep'):
+                loader.LoadLibrary.return_value = dll
+                with self.assertRaises((RuntimeError, IOError)):
+                    hardware.PCA9685Driver()
+            if method == 'CH347OpenDevice':
+                dll.CH347CloseDevice.assert_not_called()
+            else:
+                dll.CH347CloseDevice.assert_called_once_with(0)
+            if method == 'CH347I2C_Set':
+                dll.CH347StreamI2C.assert_not_called()
 
     def test_mate_and_stalemate(self):
         board = ChessBoard()

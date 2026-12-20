@@ -18,6 +18,9 @@ from game.board import ChessBoard
 
 def extract(path, name, scope):
     p = Path(__file__).parents[1] / path
+    if path == 'control.py':
+        from hardware import pwm_tick
+        scope['pwm_tick'] = pwm_tick
     t = ast.parse(p.read_text(encoding='utf-8'))
     n = next(n for n in t.body if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name == name)
     exec(compile(ast.Module(body=[n], type_ignores=[]), str(p), 'exec'), scope)

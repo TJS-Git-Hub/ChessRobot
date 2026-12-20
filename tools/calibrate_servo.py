@@ -121,8 +121,12 @@ def calibrate():
                 print("  * 无效输入")
                 continue
 
+        try:
+            hw.set_pwm_us(ch, current_us)
+        except ValueError as exc:
+            print(f"  * 脉宽编码越界，已忽略 ({exc})")
+            continue
         new_config[ch] = current_us
-        hw.set_pwm_us(ch, current_us)
 
     # ── 第三步：输出结果 ─────────────────────────────────
     print()

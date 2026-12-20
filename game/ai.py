@@ -69,7 +69,7 @@ class ChessAI:
         y2, x2 = divmod(dst, 9)
         return f"{x1}{y1}{x2}{y2}"
 
-    def get_best_move(self, candidate_filter=None, *, candidate_preference=None) -> str:
+    def get_best_move(self, candidate_filter=None, *, candidate_preference=None, fallback_preference=None) -> str:
         """获取AI最佳走法"""
         # 获取当前黑方所有合法的候选走法
         valid_moves = self.board.get_all_legal_moves(is_red=False)
@@ -84,8 +84,12 @@ class ChessAI:
         def choose(ranked):
             # Test expensive continuations in score order and stop at the
             # first match. The best feasible move remains the fallback.
-            if candidate_preference is not None and len(ranked) > 1:
-                return next((m for m in ranked if candidate_preference(m)), ranked[0])
+            if len(ranked) > 1:
+                for prefer in (candidate_preference, fallback_preference):
+                    if prefer is not None:
+                        for move in ranked:
+                            if prefer(move):
+                                return move
             return ranked[0]
 
         if not self.model_loaded:

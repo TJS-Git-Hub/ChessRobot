@@ -174,7 +174,7 @@ class ChessRobotOrchestrator:
         opening = len(self.board.move_history) == 1
         refutations = set()
 
-        def can_answer(position, candidate, checks_left):
+        def can_answer(position, candidate, checks_left, quiet=False):
             if self.stop_event.is_set() or not fits(position, candidate):
                 return False
             after = ChessBoard()
@@ -182,7 +182,7 @@ class ChessRobotOrchestrator:
             after.red_turn = False
             after.make_move(candidate)
             replies = after.get_all_legal_moves(True)
-            include_quiet = opening and checks_left == 2
+            include_quiet = (opening or quiet) and checks_left == 2
             if include_quiet:
                 replies.sort(key=lambda move: move not in refutations)
             for reply in replies:
@@ -205,8 +205,8 @@ class ChessRobotOrchestrator:
                     return False
             return True
 
-        def feasible(candidate, *, checks=1):
-            return can_answer(cells, candidate, checks)
+        def feasible(candidate, *, checks=1, quiet=False):
+            return can_answer(cells, candidate, checks, quiet)
         return feasible
 
     def _robot_move(self):
@@ -224,8 +224,14 @@ class ChessRobotOrchestrator:
             feasible = self._hardware_filter(planner)
             # The extra ply is a preference, never a reason to discard
             # the only safe evasion in a forced line.
-            move = self.ai.get_best_move(candidate_filter=feasible,
-                                         candidate_preference=lambda m: feasible(m, checks=2))
+            # On Black's second move prefer coverage of quiet threats as well.
+            # If no such line exists, still prioritize consecutive check replies.
+            second = len(self.board.move_history) == 3
+            move = self.ai.get_best_move(
+                candidate_filter=feasible,
+                candidate_preference=lambda m: feasible(m, checks=2, quiet=second),
+                fallback_preference=(lambda m: feasible(m, checks=2)) if second else None,
+            )
             if self.stop_event.is_set():
                 return False
         else:

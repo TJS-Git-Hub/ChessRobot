@@ -1,6 +1,18 @@
+import math
 import time
 from ctypes import *
 import config
+
+
+def pwm_tick(channel, us):
+    """Check both the requested pulse and its 12-bit encoding at nominal 50 Hz."""
+    limits = config.SERVO_CONFIG[channel]
+    if not math.isfinite(us) or not limits['min'] <= us <= limits['max']:
+        raise ValueError(f"Channel {channel}: {us} us outside limits")
+    tick = int((us / 20000.0) * 4096)
+    if not (0 <= tick < 4096 and limits['min'] <= tick * 20000.0 / 4096 <= limits['max']):
+        raise ValueError(f"Channel {channel}: {tick} ticks outside limits")
+    return tick
 
 
 class PCA9685Driver:
@@ -13,15 +25,18 @@ class PCA9685Driver:
         if self.ch347.CH347OpenDevice(self.dev_idx) == -1:
             raise RuntimeError("CH347 连接失败")
 
-        # 1. 初始化 I2C (舵机用)
-        self.ch347.CH347I2C_Set(self.dev_idx, 1)  # 100KHz
-        self._init_pca9685()
-
-        # 2. 初始化 GPIO (电磁铁用)
-        self.ch347.CH347GPIO_Set.restype = c_bool
-        self.ch347.CH347GPIO_Set.argtypes = [c_ulong, c_ubyte, c_ubyte, c_ubyte]
-        self.gpio2_mask = 0x04  # 物理引脚 10
-        self.set_magnet(False)  # 默认断开电磁铁
+        try:
+            if not self.ch347.CH347I2C_Set(self.dev_idx, 1):  # 100 kHz
+                raise IOError("CH347 I2C setup failed")
+            self._init_pca9685()
+            self.ch347.CH347GPIO_Set.restype = c_bool
+            self.ch347.CH347GPIO_Set.argtypes = [c_ulong, c_ubyte, c_ubyte, c_ubyte]
+            self.gpio2_mask = 0x04  # 物理引脚 10
+            self.set_magnet(False)
+        except BaseException:
+            # The caller has no driver instance to close on partial startup.
+            self.ch347.CH347CloseDevice(self.dev_idx)
+            raise
 
     def _write_reg(self, reg, val):
         buf = (c_ubyte * 3)((self.i2c_addr << 1), reg, val)
@@ -36,9 +51,7 @@ class PCA9685Driver:
         time.sleep(0.05)
 
     def set_pwm_us(self, channel, us):
-        cfg = config.SERVO_CONFIG[channel]
-        safe_us = max(cfg['min'], min(cfg['max'], us))
-        tick = int((safe_us / 20000.0) * 4096)
+        tick = pwm_tick(channel, us)
         base_reg = 0x06 + 4 * channel
         data = (c_ubyte * 6)((self.i2c_addr << 1), base_reg, 0, 0, tick & 0xFF, (tick >> 8) & 0xFF)
         if not self.ch347.CH347StreamI2C(self.dev_idx, 6, byref(data), 0, None):
