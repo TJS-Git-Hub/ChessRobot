@@ -259,13 +259,67 @@ class TestTransactions(unittest.TestCase):
         self.assertEqual(board_to_grid(self.board.snapshot()),plan['expected'])
         self.assertEqual(self.session.baseline,plan['expected'])
 
-    def test_post_action_large_offset_timeout_and_cancel_are_not_success(self):
+    def publish_match(self, plan, fid, distance=0.):
+        now = self.clock.value = 10.6 + .1 * (fid - 4)
+        info = dict(valid=True, control_valid=True, robot_offset_mm=(distance, 0.),
+                    offset_dist_mm=distance, frame_id=fid, captured_at=now)
+        self.session.publish(result(plan['expected'], fid, now), {'a4': info}, self.session.generation)
+
+    def assert_terminal(self, plan, expected):
+        # A newer valid frame can arrive before the game thread wakes up.
+        self.publish_match(plan, 6)
+        verdict = self.session.wait_verification(plan['token'], .01)
+        self.assertEqual(verdict['status'], expected)
+        if 'frame_id' in verdict:
+            self.assertEqual(verdict['frame_id'], 4)
+        with self.assertRaises(ValueError):
+            self.session.commit_robot_move(plan['token'], self.board, '0304')
+        self.assertEqual(board_to_grid(self.board.snapshot()), self.grid)
+
+    def test_conflict_after_match_before_commit_cannot_be_erased(self):
+        plan = self.prepare_verification()
+        self.publish_match(plan, 4)
+        self.assertEqual(self.session.wait_verification(plan['token'], .01)['status'], 'SUCCESS')
+        self.clock.value = 10.7
+        self.session.publish(result(self.grid, 5, 10.7), {}, self.session.generation)
+        self.publish_match(plan, 6)
+        self.assertEqual(self.session.verification['status'], 'STATE_CONFLICT')
+        self.assertEqual(self.session.verification['frame_id'], 5)
+        with self.assertRaises(ValueError):
+            self.session.commit_robot_move(plan['token'], self.board, '0304')
+
+    def test_first_failed_frame_wins_even_before_reader_runs(self):
+        plan = self.prepare_verification()
+        self.clock.value = 10.6
+        self.session.publish(result(self.grid, 4, 10.6), {}, self.session.generation)
+        self.publish_match(plan, 5, 3.)
+        self.assert_terminal(plan, 'STATE_CONFLICT')
+
+    def test_missing_center_cannot_be_overwritten(self):
+        plan = self.prepare_verification()
+        self.clock.value = 10.6
+        self.session.publish(result(plan['expected'], 4, 10.6), {}, self.session.generation)
+        self.assert_terminal(plan, 'UNCONFIRMED')
+
+    def test_timeout_prevents_late_commit(self):
+        plan = self.prepare_verification()
+        self.assertEqual(self.session.wait_verification(plan['token'], 0)['status'], 'TIMEOUT')
+        self.assert_terminal(plan, 'TIMEOUT')
+
+    def test_cancel_prevents_late_commit(self):
+        plan = self.prepare_verification()
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(self.session.wait_verification(plan['token'], 1, stop)['status'], 'CANCELLED')
+        self.assert_terminal(plan, 'CANCELLED')
+
+    def test_post_action_large_offset_and_close_are_not_success(self):
         plan=self.prepare_verification()
-        self.assertEqual(self.session.wait_verification(plan['token'],.01)['status'],'TIMEOUT')
         self.clock.value=10.7
         info=dict(valid=True,control_valid=True,robot_offset_mm=(3.,0.),offset_dist_mm=3.,frame_id=4,captured_at=10.7)
         self.session.publish(result(plan['expected'],4,10.7),{'a4':info},self.session.generation)
         self.assertEqual(self.session.verification['status'],'ERROR_EXCEEDED')
+        self.assert_terminal(plan, 'ERROR_EXCEEDED')
         with self.assertRaises(ValueError):self.session.commit_robot_move(plan['token'],self.board,'0304')
         self.session.close()
         self.assertEqual(self.session.wait_verification(plan['token'],.01)['status'],'CANCELLED')

@@ -97,6 +97,10 @@ class VisionSession:
                 action=self.action
                 if fid<=action['barrier_frame'] or capture<=action['finished_at']:
                     self.latest=None;self.ready_event.clear();return None
+                # Keep the first failure for this action. A success remains
+                # provisional until commit, so a later conflict can still veto it.
+                if self.verification and self.verification['status'] != VerificationStatus.SUCCESS.value:
+                    return None
                 if grid!=action['expected']:
                     self.verification=dict(status=VerificationStatus.STATE_CONFLICT.value,
                                            reason='Observed board differs from commanded board',frame_id=fid)
@@ -237,17 +241,26 @@ class VisionSession:
         deadline=time.monotonic()+timeout
         with self.condition:
             while True:
-                if self.closed or (stop_event is not None and stop_event.is_set()):
+                if self.closed:
                     return dict(status=VerificationStatus.CANCELLED.value,reason='Stopped')
-                if not self.action or self.action['token']!=token:raise ValueError('Unknown action')
+                if not self.action or self.action['token']!=token or self.mode!='VERIFYING':
+                    raise ValueError('Unknown action or verification not started')
+                if stop_event is not None and stop_event.is_set():
+                    if not self.verification or self.verification['status']==VerificationStatus.SUCCESS.value:
+                        self.verification=dict(status=VerificationStatus.CANCELLED.value,reason='Stopped',action_token=token)
+                        self.condition.notify_all()
                 if self.verification is not None:return copy.deepcopy(self.verification)
                 remaining=deadline-time.monotonic()
-                if remaining<=0:return dict(status=VerificationStatus.TIMEOUT.value,reason='No fresh verified post-action board')
+                if remaining<=0:
+                    self.verification=dict(status=VerificationStatus.TIMEOUT.value,action_token=token,
+                                           reason='No fresh verified post-action board')
+                    self.condition.notify_all()
+                    return copy.deepcopy(self.verification)
                 self.condition.wait(min(.1,remaining))
 
     def commit_robot_move(self,token,board,move):
         with self.condition:
-            if (not self.action or self.action['token']!=token or not self.verification
+            if (self.closed or self.mode!='VERIFYING' or not self.action or self.action['token']!=token or not self.verification
                     or self.verification['status']!=VerificationStatus.SUCCESS.value):raise ValueError('Robot move not visually verified')
             s=self.snapshot()
             if s is None or s['grid_chars']!=self.action['expected']:raise ValueError('Verification expired')

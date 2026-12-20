@@ -1,4 +1,4 @@
 -r requirements.txt
-# Only required for the camera-only live observer, not for the hardware driver.
+# Camera observation and hardware mode both use MediaPipe hand detection.
 mediapipe>=0.10.35,<0.11
 Pillow>=10

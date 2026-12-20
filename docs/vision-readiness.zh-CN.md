@@ -44,7 +44,11 @@ $visionRun = Join-Path $env:USERPROFILE ('.codex\cache\tasks\chessrobot-vision-'
 
 不要同时打开两个占用同一摄像头的入口。相机编号 2 是此前本机 AX USB2.0 的编号，重新连接后仍需确认；1920×1080 是请求值，窗口显示的实际分辨率才是设备返回值。
 
-## 今天无需连接设备的验证
+## 离线验证与输入清单
+
+- 在仓库根目录运行 `python -B -m unittest discover -s tests -v`。源码回归生成开局棋盘，在本地检查 32 个棋子偏置以及图片、视频入口。相机观察与硬件模式的手部检测均需要安装 `requirements-vision-live.txt` 中的依赖，并另备手部模型。
+- 下方验收器始终要求上文两份主 ONNX，即使源码测试全部通过也不豁免。两者均缺失时普通回归跳过模型会话检查，仅提供一个时会报错。提供辅助模型时另查其会话。
+- 实拍回归另需本地开局图 `test photos/IMG_20261102_171009.jpg`、与 `tests/fixtures/asymmetric_board.json` 记录的哈希一致的 `recognition/data/user_test_samples/user_move_1.jpg` 和 `recognition/data/raw_dataset/empty_board/` 中的空盘照片。请从原采集环境复制，并配齐主模型。缺少相应照片时会在报告中列为跳过，不能计入实拍通过数。
 
 ### 全量验收
 
@@ -142,7 +146,7 @@ python -B main.py --mode hardware --confirm-wait-pose --camera 2 --hand-model $v
 
 首次运动只做单步，再看全盘新帧复核与目标偏置；之后单独验证吃子（起点和被吃子都需新测偏置）。成功后才逐步增加回合。没有自动额外纠偏动作。取子使用当前实体中心偏置，落子目标仍是名义交叉点；下一步重新测量，不累计旧偏置。
 
-出现方向不对、棋子误认、手/机械臂遮挡未暂停、相机断流、偏置符号/尺度异常、测量过期、动作返回失败、复核 `STATE_CONFLICT` / `ERROR_EXCEEDED` / `UNCONFIRMED` / `TIMEOUT` 时，停止自动流程并人工核对。不要通过重置基准把失败动作当成功。
+同一动作的首次失败会保留，后面的匹配帧不会清除失败。提交前出现冲突也会阻止提交。出现方向不对、棋子误认、手/机械臂遮挡未暂停、相机断流、偏置符号/尺度异常、测量过期、动作返回失败、复核 `STATE_CONFLICT` / `ERROR_EXCEEDED` / `UNCONFIRMED` / `TIMEOUT` 时，停止自动流程并人工核对。不要通过重置基准把失败动作当成功。
 
 ## 对外协议与兼容性
 

@@ -132,11 +132,33 @@ print('OFFSCREEN_GUI_OK')
         self.assertIn('OFFSCREEN_GUI_OK',run.stdout)
 
     def test_image_and_video_entrypoints_use_files_only_and_refuse_control(self):
+        from game.board import ChessBoard
+        from localization.vision_contract import board_to_grid
+        grid = board_to_grid(ChessBoard().snapshot())
+        # Exercise actual file decoding, rendering and output contracts without weights.
+        rec = ChessRecognizer.__new__(ChessRecognizer)
+        rec.pose_session = rec.classifier_session = Mock()
+        rec.reset_buffer = Mock()
+        rec.predict_corners = lambda image: (np.float32([[50,50],[400,50],[50,450],[400,450]]), np.full(4,.3))
+        rec.warp_chessboard = lambda image, corners: (cv2.resize(image, (450,500)), np.eye(3))
+        rec.classify_board = lambda image: (grid, np.full((10,9),.95).tolist(), '')
+        rec.get_allowed_classes = lambda *args: list('KABNRCPkabnrcp')
+        with patch('tools.vision_debug.ChessRecognizer', return_value=rec):
+            self.check_file_entrypoints(synthetic=draw_board(grid))
+
+    def test_local_image_and_video_with_onnx(self):
+        image = ROOT/'test photos/IMG_20261102_171009.jpg'
+        if not image.is_file():
+            self.skipTest('Local opening photo unavailable')
+        self.check_file_entrypoints(image=image)
+
+    def check_file_entrypoints(self, image=None, synthetic=None):
         from tools.vision_debug import main
-        image=ROOT/'test photos/IMG_20261102_171009.jpg'
-        self.assertTrue(image.is_file())
         with tempfile.TemporaryDirectory(prefix='chessrobot-offline-entry-') as temporary:
             directory=Path(temporary)
+            if synthetic is not None:
+                image = directory/'opening.png'
+                self.assertTrue(cv2.imwrite(str(image), synthetic))
             with patch('cv2.VideoCapture',side_effect=AssertionError('Image must not open a camera')):
                 code=main(['--image',str(image),'--headless','--output-dir',str(directory/'image')])
             self.assertIn(code,(0,2))

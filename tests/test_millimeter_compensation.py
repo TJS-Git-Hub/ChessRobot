@@ -30,16 +30,26 @@ class FakeHardware:
 
 
 class TestMillimeterCompensation(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.rec = ChessRecognizer(enable_physics_refine=True)
-        test_img_path = Path(__file__).resolve().parents[1] / "test photos" / "IMG_20261102_171009.jpg"
-        cls.test_img = cv2.imread(str(test_img_path))
+    def test_synthetic_opening_piece_offsets(self):
+        from game.board import ChessBoard
+        from localization.simulation import draw_board
+        from localization.vision_contract import board_to_grid
+        grid = board_to_grid(ChessBoard().snapshot())
+        rec = ChessRecognizer.__new__(ChessRecognizer)
+        offsets = rec.detect_piece_offsets(draw_board(grid), grid)
+        self.check_offsets({'piece_offsets': offsets})
+        self.assertTrue(all(info['valid'] for info in offsets.values()))
 
     def test_full_board_piece_offsets_extraction(self):
         """验证全盘 32 颗棋子的亚像素圆心与毫米偏置提取能力"""
-        self.assertIsNotNone(self.test_img, "Test image not found!")
-        res = self.rec.recognize_full(self.test_img)
+        path = Path(__file__).resolve().parents[1] / 'test photos' / 'IMG_20261102_171009.jpg'
+        if not path.is_file():
+            self.skipTest('Local opening photo unavailable')
+        image = cv2.imread(str(path))
+        self.assertIsNotNone(image, 'Opening photo is unreadable')
+        self.check_offsets(ChessRecognizer(enable_physics_refine=True).recognize_full(image))
+
+    def check_offsets(self, res):
 
         # 1. 验证输出结构
         self.assertIn("piece_offsets", res)
