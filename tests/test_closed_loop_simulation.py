@@ -39,6 +39,77 @@ class TestClosedLoopSimulation(unittest.TestCase):
         record=HandObservation(self.seq,self.clock.at,self.clock.at,hands,0)
         return self.adapter.process_frame(CameraFrame(self.seq,self.clock.at,self.camera.image.copy()),hand_record=record)
 
+    def pending_human(self):
+        adapter = self.make_adapter()
+        adapter.require_hand_check = True
+        for _ in range(6):
+            self.feed()
+        board = ChessBoard()
+        adapter.session.synchronize_game(board)
+        self.camera.set_board(moved_grid(self.camera.grid, 'a6', 'a5'))
+        for _ in range(20):
+            self.feed()
+            if adapter.session.pending:
+                break
+        event = adapter.move_queue.get_nowait()
+        return board, event, CameraFrame(self.seq, self.clock.at, self.camera.image.copy())
+
+    def test_same_frame_hand_result_supersedes_pending_move(self):
+        for state in ('clear', 'overlap', 'missing', 'expired'):
+            with self.subTest(state=state):
+                board, event, frame = self.pending_human()
+                votes = self.adapter.gate.votes
+                at = frame.captured_at
+                self.clock.at += .52 if state == 'expired' else .026
+                hand = HandObservation(frame.frame_id, at, at+.019, int(state == 'overlap'), 19.)
+                if state == 'missing':
+                    hand = None
+                session = self.adapter.session
+                self.adapter.process_packet(frame, hand_record=hand)
+                generation = session.generation
+                self.adapter.process_packet(frame, hand_record=hand)
+                self.assertEqual(session.generation, generation)
+                if state == 'clear':
+                    self.assertEqual(votes, self.adapter.gate.votes)
+                    session.commit_human_move(event.event_id, board)
+                    self.assertEqual(board_to_grid(board.snapshot()), self.camera.grid)
+                else:
+                    self.assertFalse(session.ready_event.is_set())
+                    self.assertIsNone(session.pending)
+                    with self.assertRaises(ValueError):
+                        session.commit_human_move(event.event_id, board)
+                    self.assertTrue(board.red_turn)
+
+    def test_commit_rechecks_worker_without_waiting_for_another_camera_read(self):
+        from unittest.mock import Mock
+        board, event, frame = self.pending_human()
+        worker = self.adapter._hand_worker = Mock(error=None)
+        worker.read.return_value = HandObservation(frame.frame_id, self.clock.at, self.clock.at, 1, 0.)
+        with self.assertRaises(ValueError):
+            self.adapter.session.commit_human_move(event.event_id, board)
+        self.assertIsNone(self.adapter.session.pending)
+        self.assertTrue(board.red_turn)
+
+    def test_hand_arriving_during_rule_check_prevents_commit(self):
+        from unittest.mock import Mock
+        board, event, frame = self.pending_human()
+        worker = self.adapter._hand_worker = Mock(error=None)
+        worker.read.side_effect = [
+            HandObservation(frame.frame_id - 1, self.clock.at - .1, self.clock.at, 0, 0.),
+            HandObservation(frame.frame_id, self.clock.at, self.clock.at, 1, 0.),
+        ]
+        with self.assertRaises(ValueError):
+            self.adapter.session.commit_human_move(event.event_id, board)
+        self.assertEqual(self.adapter.session.reason, 'Hand overlaps board')
+        self.assertTrue(board.red_turn)
+
+    def test_hand_freshness_rechecked_even_when_camera_loop_is_idle(self):
+        board, event, frame = self.pending_human()
+        self.clock.at += .51
+        with self.assertRaises(ValueError):
+            self.adapter.session.commit_human_move(event.event_id, board)
+        self.assertEqual(self.adapter.session.reason, 'Hand check expired')
+
     def test_board_observation_and_rl_tensor(self):
         board=ChessBoard();grid=board_to_grid(board.snapshot())
         tensor=grid_to_tensor(grid)

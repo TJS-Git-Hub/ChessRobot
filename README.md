@@ -140,4 +140,6 @@ Hardware mode rejects moves that leave every legal reply to an immediate check o
 
 When resuming from vision, the rules reject two pawns of the same side on one file if neither has crossed the river. Observation remains unrestricted.
 
+With hand checks enabled, reading the same camera frame twice adds no board vote. Before committing either player’s move, the system checks the latest hand result, even between frames. A hand over the board, a missing result or one older than 0.50 s invalidates the pending move and requires a fresh, stable board observation.
+
 A board conflict, excessive placement error or missing confirmation blocks the move until manual reconciliation. A conflict before commit still vetoes a match, and later frames cannot clear a failure. The first valid match must be published before the verification deadline, even if the waiting thread resumes later. Source tests use a synthetic board. Offline model acceptance requires RTMPose and SwinV2 Nano. See the [checklist](docs/vision-readiness.zh-CN.md) for separate photo and auxiliary model checks.

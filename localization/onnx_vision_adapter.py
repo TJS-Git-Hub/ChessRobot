@@ -41,7 +41,8 @@ class ONNXVisionAdapter:
             raise RuntimeError('Required ONNX model missing')
         self.move_queue=move_queue if move_queue is not None else queue.Queue()
         self.ready_event=ready_event if ready_event is not None else threading.Event()
-        self.session=VisionSession(self.move_queue,self.ready_event,clock=clock)
+        self._hand_context = None
+        self.session=VisionSession(self.move_queue,self.ready_event,clock=clock,observation_guard=self._hand_reason)
         self.clock=clock;self.calibration=calibration or VisionCalibration.from_config()
         self.measurer=CenterMeasurer(self.calibration)
         self.image_geometry=ImageGeometry(self.calibration)
@@ -146,6 +147,26 @@ class ONNXVisionAdapter:
         self._guard_motion(None if getattr(stream, 'stopped', False) else stream.read(),
                            worker.read() if worker else None)
 
+    def _hand_reason(self):
+        # The hand worker can finish after the last camera read. Only use
+        # immutable per-frame context here: the session may hold its own lock.
+        context = self._hand_context
+        if context is None:
+            return 'Waiting for independent hand check' if self.require_hand_check else None
+        hand, polygon, shape = context
+        worker = self._hand_worker
+        if worker is not None:
+            if worker.error:
+                return 'Independent hand check failed'
+            hand = worker.read()
+        if hand is None:
+            return 'Waiting for independent hand check' if self.require_hand_check else None
+        if not 0 <= self.clock() - hand.captured_at <= .50:
+            return 'Hand check expired'
+        if hand.count and board_hand_count(self.image_geometry.hands(hand, shape), polygon, shape):
+            return 'Hand overlaps board'
+        return None
+
     def process_packet(self,packet,*,hand_record=None,motion_reason=None):
         with self._process_lock:
             now=self.clock();generation=self.session.generation
@@ -160,20 +181,25 @@ class ONNXVisionAdapter:
             if self.session.mode == 'MOVING':
                 self._guard_motion(packet, hand_record)
                 return None
-            if packet.frame_id<=self._seen_frame:
-                if now-packet.captured_at>.60:self.session.invalidate('Camera frame expired')
+            if packet.frame_id <= self._seen_frame:
+                # Recheck asynchronous evidence, never the board vote.
+                if self._hand_context is not None:
+                    self._hand_context = (hand_record, *self._hand_context[1:])
+                reason = ('Camera frame expired' if not 0 <= now - packet.captured_at <= .60
+                          else self._hand_reason())
+                if reason and (self.session.latest is not None or self.session.reason != reason):
+                    self.session.invalidate(reason)
+                    self.gate.invalidate(reason)
+                    self.tracker.clear()
                 return None
             self._seen_frame=packet.frame_id
             if not 0<=now-packet.captured_at<=.60:
                 self.session.invalidate('Camera acquisition timestamp expired');self.gate.invalidate('Camera frame expired');self.tracker.clear();return None
-            hand_record=self.image_geometry.hands(hand_record,packet.image.shape)
             packet=CameraFrame(packet.frame_id,packet.captured_at,self.image_geometry.apply(packet.image))
             polygon=self.tracker.board_polygon(self.motion.transform) if self.tracker.ready(self.gate.epoch) else None
+            self._hand_context = (hand_record, polygon, packet.image.shape)
             reason=self.motion.update(packet.image,now,polygon) if motion_reason is None else motion_reason
-            if hand_record is not None:
-                if not 0<=now-hand_record.captured_at<=.5:reason='Hand check expired'
-                elif board_hand_count(hand_record,polygon,packet.image.shape):reason='Hand overlaps board'
-            elif self.require_hand_check:reason='Waiting for independent hand check'
+            reason=self._hand_reason() or reason
             self.gate.observe(packet,now,reason)
             if reason:
                 self.session.invalidate(reason);self.tracker.clear();return None
@@ -280,9 +306,9 @@ class ONNXVisionAdapter:
         except Exception as exc:
             self.error=str(exc);self.session.invalidate('Vision stopped: '+str(exc));raise
         finally:
+            self.close()
             self._hand_worker = None
             if hands:hands.close()
-            self.close()
 
     def close(self):
         self.stopped=True;self.session.close()

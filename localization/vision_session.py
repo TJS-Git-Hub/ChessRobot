@@ -49,7 +49,8 @@ class BoardObservation:
 
 
 class VisionSession:
-    def __init__(self,move_queue=None,ready_event=None,*,clock=time.monotonic,max_age=1.,require_calibration=True):
+    def __init__(self,move_queue=None,ready_event=None,*,clock=time.monotonic,max_age=1.,require_calibration=True,observation_guard=None):
+        self.observation_guard=observation_guard
         self.clock=clock;self.max_age=max_age;self.require_calibration=require_calibration
         self.move_queue=move_queue if move_queue is not None else queue.Queue()
         self.ready_event=ready_event if ready_event is not None else threading.Event()
@@ -67,12 +68,28 @@ class VisionSession:
     def invalidate(self,reason):
         with self.condition:
             self.generation+=1;self.latest=None;self.pending=None;self.ready_event.clear();self.reason=reason
+            # A matching board is provisional until committed. Losing it also
+            # invalidates its deadline credit, but never clears a latched failure.
+            if (self.mode == 'VERIFYING' and self.verification
+                    and self.verification['status'] == VerificationStatus.SUCCESS.value):
+                self.verification = None
+                self.action.pop('first_match_at', None)
             self._drain();self.condition.notify_all()
+
+    def _observation_valid(self):
+        # Called under the session condition, without acquiring the camera lock.
+        reason = self.observation_guard() if self.observation_guard else None
+        if reason:
+            self.invalidate(reason)
+            return False
+        return True
 
     def snapshot(self):
         with self.condition:
             if self.latest is None or not 0<=self.clock()-self.latest['captured_at']<=self.max_age:
                 self.ready_event.clear()
+                return None
+            if not self._observation_valid():
                 return None
             return copy.deepcopy(self.latest)
 
@@ -84,6 +101,8 @@ class VisionSession:
             grid=validate_grid(result['grid_chars'])
             from localization.live_vision import grid_reason
             if result.get('rejection') or result.get('raw_unknown') or grid_reason(grid,result.get('conf_grid'),None):
+                return None
+            if not self._observation_valid():
                 return None
             self.last_frame_id=fid
             snapshot=copy.deepcopy(result)
@@ -162,6 +181,8 @@ class VisionSession:
                 raise ValueError('Illegal game move')
             expected=moved_grid(self.baseline,event.from_pos,event.to_pos)
             if expected!=snapshot['grid_chars']:raise ValueError('Full board mismatch')
+            if not self._observation_valid():
+                raise ValueError('Hand check changed before move commit')
             board.make_move(move)
             self.baseline=copy.deepcopy(expected);self.red_turn=board.red_turn;self.pending=None
             self.latest['fen']=grid_to_fen(expected,self.red_turn)
@@ -254,6 +275,8 @@ class VisionSession:
                     if not self.verification or self.verification['status']==VerificationStatus.SUCCESS.value:
                         self.verification=dict(status=VerificationStatus.CANCELLED.value,reason='Stopped',action_token=token)
                         self.condition.notify_all()
+                if self.verification and self.verification['status'] == VerificationStatus.SUCCESS.value:
+                    self._observation_valid()
                 if self.verification is not None:
                     if (self.verification['status'] != VerificationStatus.SUCCESS.value
                             or self.action['first_match_at'] < deadline):
@@ -276,6 +299,8 @@ class VisionSession:
             x1,y1=parse_coordinate(self.action['source']);x2,y2=parse_coordinate(self.action['target'])
             if move!=f'{x1}{y1}{x2}{y2}' or not board.is_move_valid(move):
                 raise ValueError('Committed move differs from visually verified action')
+            if not self._observation_valid():
+                raise ValueError('Hand check changed before move commit')
             board.make_move(move)
             self.baseline=copy.deepcopy(self.action['expected']);self.red_turn=board.red_turn
             self.latest['fen']=grid_to_fen(self.baseline,self.red_turn)

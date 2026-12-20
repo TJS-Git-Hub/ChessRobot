@@ -288,6 +288,29 @@ class TestTransactions(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.session.commit_robot_move(plan['token'], self.board, '0304')
 
+    def test_late_hand_cancels_robot_match_and_its_deadline_credit(self):
+        plan = self.prepare_verification()
+        self.publish_match(plan, 4)
+        self.assertEqual(self.session.wait_verification(plan['token'], .1)['status'], 'SUCCESS')
+        self.session.observation_guard = lambda: 'Hand overlaps board'
+        with self.assertRaises(ValueError):
+            self.session.commit_robot_move(plan['token'], self.board, '0304')
+        self.assertNotIn('first_match_at', self.session.action)
+        self.assertIsNone(self.session.verification)
+        self.assertEqual(board_to_grid(self.board.snapshot()), self.grid)
+        self.session.observation_guard = None
+        self.publish_match(plan, 5)
+        self.session.commit_robot_move(plan['token'], self.board, '0304')
+        self.assertEqual(self.session.baseline, plan['expected'])
+
+    def test_expired_hand_cannot_return_previous_success(self):
+        plan = self.prepare_verification()
+        self.publish_match(plan, 4)
+        self.session.observation_guard = lambda: 'Hand check expired'
+        self.assertEqual(self.session.wait_verification(plan['token'], .01)['status'], 'TIMEOUT')
+        self.session.observation_guard = None
+        self.assert_terminal(plan, 'TIMEOUT')
+
     def test_first_failed_frame_wins_even_before_reader_runs(self):
         plan = self.prepare_verification()
         self.clock.value = 10.6
