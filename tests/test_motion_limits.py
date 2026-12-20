@@ -271,6 +271,105 @@ class MotionLimits(unittest.TestCase):
         self.assertFalse(ChessRobotOrchestrator._hardware_filter(controller, self.arm)('4041'))
         self.assertFalse(self.hw.pulses or self.hw.magnets)
 
+    def test_measured_preflight_checks_both_pieces_without_writes(self):
+        self.assertTrue(self.arm.measured_route_fits('i0', 'i1', {'i0': (0., 0.)}, False))
+        self.assertFalse(self.arm.measured_route_fits('i0', 'i1', {'i0': (1., 0.)}, False))
+        self.assertFalse(self.arm.measured_route_fits('i1', 'i0',
+                                                      {'i1': (0., 0.), 'i0': (1., 0.)}, True))
+        with self.assertRaises(MotionError):
+            self.arm.measured_route_fits('e0', 'e1', {'e0': (0., 0.)}, False)
+        self.arm.request_stop()
+        with self.assertRaisesRegex(MotionError, 'stopped'):
+            self.arm.measured_route_fits('i0', 'i1', {'i0': (1., 0.)}, False)
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_one_fresh_alternative_before_hardware_is_opened(self):
+        import threading
+        from main import ChessRobotOrchestrator
+        from localization.vision_contract import board_to_grid
+        from localization.vision_session import VisionSession
+
+        board = ChessBoard()
+        board.make_move('7770')
+        grid = board_to_grid(board.snapshot())
+        clock = [10.]
+        session = VisionSession(clock=lambda: clock[0])
+        frames = []
+
+        def publish(square, dx):
+            clock[0] += .05
+            seq = len(frames) + 1
+            frames.append(square)
+            info = dict(valid=True, control_valid=True, robot_offset_mm=(dx, 0.),
+                        frame_id=seq, captured_at=clock[0])
+            session.publish(dict(grid_chars=grid, conf_grid=[[.99]*9 for _ in range(10)],
+                                 frame_id=seq, captured_at=clock[0]), {square: info}, session.generation)
+
+        publish('i0', 0.)
+        session.synchronize_game(board)
+        app = ChessRobotOrchestrator.__new__(ChessRobotOrchestrator)
+        app.arm, app.board, app.ai = None, board, Mock(model_loaded=True)
+        app.stop_event, app.pickup_timeout = threading.Event(), 2.
+        app.vision, app.vs = Mock(), Mock()
+        app.vision.prepare_action.side_effect = session.request_pick
+        app.ai.get_best_move.side_effect = lambda candidate_filter, **kw: next(
+            m for m in ('8081', '8082', '2324') if candidate_filter(m))
+
+        def next_frame(timeout):
+            self.assertEqual(session.mode, 'OBSERVING')
+            self.assertIsNone(session.action)
+            pos, = session.offset_request
+            publish(pos, 1. if pos == 'i0' else 0.)
+
+        with patch.object(session.condition, 'wait', next_frame), patch('control.PCA9685Driver') as driver:
+            move, plan = app._prepare_hardware_move()
+            driver.assert_not_called()
+        self.assertEqual((move, plan['source'], plan['source_frame']), ('2324', 'c3', 3))
+        self.assertEqual(frames, ['i0', 'i0', 'c3'])
+        self.assertEqual(plan['offsets'], {'c3': (0., 0.)})
+        self.assertEqual(session.mode, 'MOVING')
+        self.assertEqual(board.move_history, ['7770'])
+
+    def test_only_one_alternate_and_no_retry_on_driver_or_sensor_failure(self):
+        import threading
+        from main import ChessRobotOrchestrator
+
+        for fault, expected_attempts in [('limit', 2), ('sensor', 1), ('write', 1)]:
+            with self.subTest(fault=fault):
+                app = ChessRobotOrchestrator.__new__(ChessRobotOrchestrator)
+                app.board = ChessBoard()
+                app.board.make_move('7770')
+                app.arm, app.ai = Mock(), Mock(model_loaded=True)
+                app.enable_hardware, app.observation_only = True, False
+                app.stop_event, app.pickup_timeout = threading.Event(), 1.
+                app.vision, app.vs = Mock(error=None), Mock()
+                app.vision.clock.return_value = 10.
+                app.ai.get_best_move.side_effect = ['8081', '0001']
+                app.arm.measured_route_fits.return_value = fault != 'limit'
+                app.arm.pick_and_place.side_effect = MotionError('driver')
+                if fault == 'sensor':
+                    app.vision.check_motion.side_effect = RuntimeError('lost frame')
+
+                def prepare(source, target, board, timeout, preflight):
+                    offsets = {source: (1., 0.)}
+                    if preflight(offsets):
+                        return {'offsets': offsets, 'expires_at': 11.}
+
+                app.vision.prepare_action.side_effect = prepare
+                self.assertFalse(app._robot_move())
+                self.assertTrue(app.stop_event.is_set())
+                self.assertEqual(app.ai.get_best_move.call_count, expected_attempts)
+                self.assertEqual(app.arm.pick_and_place.call_count, int(fault == 'write'))
+                self.assertEqual(app.board.move_history, ['7770'])
+
+    def test_black_turn_requires_vision_initialization(self):
+        from main import main
+        import io
+        with patch('sys.argv', ['main.py', '--mode', 'hardware', '--turn', 'black']), \
+                patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit):
+            main()
+        self.assertIn('--turn black requires --initialize-from-vision', stderr.getvalue())
+
     def test_tick_limits_precede_all_writes(self):
         from hardware import PCA9685Driver, pwm_tick
         driver = PCA9685Driver.__new__(PCA9685Driver)

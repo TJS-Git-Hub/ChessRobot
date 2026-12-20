@@ -209,42 +209,76 @@ class ChessRobotOrchestrator:
             return can_answer(cells, candidate, checks, quiet)
         return feasible
 
+    def _prepare_hardware_move(self):
+        """Allow one alternate pickup before committing to motion or opening CH347."""
+        from control import ChessArmController
+        if not getattr(self.ai, 'model_loaded', False):
+            raise RuntimeError('Hardware mode requires loaded decision weights')
+        planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
+        before = self.board.snapshot()
+        feasible = self._hardware_filter(planner)
+        check_setups = len(self.board.move_history) != 1
+        blocked = set()
+        for _ in range(2):
+            if self.stop_event.is_set():
+                raise RuntimeError('Stopped before move selection')
+            # Preserve the normal legality, check-response and quiet-setup filters.
+            move = self.ai.get_best_move(
+                candidate_filter=lambda m: m[:2] not in blocked and feasible(m),
+                candidate_preference=lambda m: feasible(m, checks=2, quiet=check_setups),
+                fallback_preference=(lambda m: feasible(m, checks=2)) if check_setups else None,
+            )
+            if not move:
+                return None, None
+            if self.stop_event.is_set() or self.board.snapshot() != before:
+                raise RuntimeError('Stopped or board changed before pickup')
+            if move[:2] in blocked or not self.board.is_move_valid(move):
+                raise RuntimeError('Invalid hardware candidate')
+            source, target = Coord.game_move_to_vision_move(move)
+            x, y = map(int, move[2:])
+            capture = before[y][x] is not None
+
+            def preflight(offsets):
+                if self.stop_event.is_set():
+                    raise RuntimeError('Stopped before measured preflight')
+                self.vision.check_motion(self.vs)
+                fits = planner.measured_route_fits(source, target, offsets, capture)
+                if self.stop_event.is_set() or self.board.snapshot() != before:
+                    raise RuntimeError('Stopped or board changed during measured preflight')
+                return fits
+
+            # Each request waits for a newer, matching, fully measured board.
+            plan = self.vision.prepare_action(source, target, self.board, timeout=self.pickup_timeout,
+                                              preflight=preflight)
+            if plan is not None:
+                return move, plan
+            blocked.add(move[:2])
+        raise RuntimeError('Measured routes outside elbow limits; no pickup started')
+
     def _robot_move(self):
         from localization.vision_session import VerificationStatus
         if self.observation_only:raise RuntimeError('Observation-only mode cannot command a robot')
         if self.ai is None:
             from game.ai import ChessAI
             self.ai=ChessAI(self.board, require_weights=self.enable_hardware)
-        if getattr(self, 'enable_hardware', False):
-            from control import ChessArmController
-            if not getattr(self.ai, 'model_loaded', False):
-                raise RuntimeError('Hardware mode requires loaded decision weights')
-            # Rank only feasible moves. Keep CH347 closed until fresh vision is available.
-            planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
-            feasible = self._hardware_filter(planner)
-            # The extra ply is a preference, never a reason to discard
-            # the only safe evasion in a forced line.
-            # A quiet setup can strand the arm beyond the opening too.
-            # On the first move the filter already includes all replies.
-            check_setups = len(self.board.move_history) != 1
-            move = self.ai.get_best_move(
-                candidate_filter=feasible,
-                candidate_preference=lambda m: feasible(m, checks=2, quiet=check_setups),
-                fallback_preference=(lambda m: feasible(m, checks=2)) if check_setups else None,
-            )
-            if self.stop_event.is_set():
-                return False
-        else:
-            move=self.ai.get_best_move()
-        if not move:return False
-        if not self.board.is_move_valid(move):
-            self.error='AI move is illegal';self.stop_event.set();return False
-        source,target=Coord.game_move_to_vision_move(move)
-        x1,y1,x2,y2=map(int,move)
-        capture=self.board.snapshot()[y2][x2] is not None
         try:
-            if self.stop_event.is_set():raise RuntimeError('System stopped before pickup preparation')
-            plan=self.vision.prepare_action(source,target,self.board,timeout=self.pickup_timeout)
+            if self.enable_hardware:
+                move, plan = self._prepare_hardware_move()
+                if not move:
+                    return False
+            else:
+                move = self.ai.get_best_move()
+                if not move:
+                    return False
+                if not self.board.is_move_valid(move):
+                    raise RuntimeError('AI move is illegal')
+                if self.stop_event.is_set():
+                    raise RuntimeError('System stopped before pickup preparation')
+                source, target = Coord.game_move_to_vision_move(move)
+                plan = self.vision.prepare_action(source, target, self.board, timeout=self.pickup_timeout)
+            source, target = Coord.game_move_to_vision_move(move)
+            x2, y2 = map(int, move[2:])
+            capture = self.board.snapshot()[y2][x2] is not None
             if self.stop_event.is_set():raise RuntimeError('System stopped before robot initialization')
             arm=self._ensure_arm()
             if self.stop_event.is_set():raise RuntimeError('System stopped before motor command')
@@ -355,8 +389,11 @@ def main():
     parser.add_argument('--confirm-wait-pose', action='store_true', help='Arm verified at (220, 50, 150) mm')
     parser.add_argument('--legacy-pt',action='store_true')
     parser.add_argument('--initialize-from-vision',action='store_true')
-    parser.add_argument('--turn',choices=['red','black'],default='red')
+    parser.add_argument('--turn', choices=['red','black'], default='red',
+                        help='Side to move when initializing from vision. Standard setup starts with Red.')
     args=parser.parse_args()
+    if args.turn == 'black' and not args.initialize_from_vision:
+        parser.error('--turn black requires --initialize-from-vision')
     if args.mode=='simulate':
         from localization.simulation import run_smoke
         result=run_smoke()

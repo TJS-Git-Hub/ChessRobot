@@ -186,6 +186,40 @@ class TestTransactions(unittest.TestCase):
         plan=outcome['plan'];self.clock.value=10.5;self.session.finish_action(plan['token'],3)
         return plan
 
+    def test_expired_preflight_cannot_authorize_a_move_or_an_alternative(self):
+        self.board.red_turn = self.session.red_turn = False
+
+        def publish(timeout):
+            self.clock.value = 10.2
+            info = dict(valid=True, control_valid=True, robot_offset_mm=(1., 0.),
+                        frame_id=2, captured_at=10.2)
+            self.session.publish(result(self.grid, 2, 10.2), {'a3': info}, 0)
+
+        def slow_veto(offsets):
+            self.clock.value = 12.
+            return False
+
+        with patch.object(self.session.condition, 'wait', publish):
+            with self.assertRaisesRegex(OffsetUnavailable, 'expired during measured preflight'):
+                self.session.request_pick('a3', 'a4', self.board, preflight=slow_veto)
+        self.assertIsNone(self.session.action)
+        self.assertEqual(self.session.mode, 'OBSERVING')
+        self.assertFalse(self.session.offset_request)
+
+    def test_pending_move_during_pickup_prevents_preflight(self):
+        self.board.red_turn = self.session.red_turn = False
+
+        def publish(timeout):
+            self.clock.value = 10.2
+            changed = moved_grid(self.grid, 'a3', 'a4')
+            self.session.publish(result(changed, 2, 10.2), {}, 0)
+
+        with patch.object(self.session.condition, 'wait', publish):
+            with self.assertRaisesRegex(OffsetUnavailable, 'Board changed'):
+                self.session.request_pick('a3', 'a4', self.board, preflight=lambda _: self.fail())
+        self.assertIsNotNone(self.session.pending)
+        self.assertIsNone(self.session.action)
+
     def test_post_action_rejects_pre_action_cached_and_wrong_board(self):
         plan=self.prepare_verification();generation=self.session.generation
         expected=plan['expected'];info=dict(valid=True,control_valid=True,robot_offset_mm=(0.,0.),offset_dist_mm=0.,frame_id=3,captured_at=10.5)

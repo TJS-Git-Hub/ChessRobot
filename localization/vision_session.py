@@ -175,8 +175,8 @@ class VisionSession:
             self.latest['fen']=grid_to_fen(self.baseline,self.red_turn)
             self.pending=None;self._drain();self.mode='OBSERVING'
 
-    def request_pick(self,source,target,board,timeout=5.,tolerance_mm=1.2):
-        """Wait for newly measured source/captured target, then atomically fence vision."""
+    def request_pick(self,source,target,board,timeout=5.,tolerance_mm=1.2,*,preflight=None):
+        """Reserve a fresh pickup. A dry-run veto returns None without issuing a token."""
         x1,y1=parse_coordinate(source);x2,y2=parse_coordinate(target)
         before=board_to_grid(board.snapshot());expected=moved_grid(before,source,target)
         if not board.is_move_valid(f'{x1}{y1}{x2}{y2}'):raise OffsetUnavailable('Robot move is not legal in software board')
@@ -190,7 +190,8 @@ class VisionSession:
             try:
                 while not self.closed:
                     s=self.snapshot()
-                    if self.mode!='OBSERVING' or self.baseline!=before or board_to_grid(board.snapshot())!=before:
+                    if (self.mode!='OBSERVING' or self.pending is not None or self.baseline!=before
+                            or board_to_grid(board.snapshot())!=before):
                         raise OffsetUnavailable('Board changed while preparing pickup')
                     if s and s['grid_chars']==before and s['captured_at']>start:
                         offsets={}
@@ -202,6 +203,17 @@ class VisionSession:
                                 offsets[pos]=require_offset(info,self.clock(),self.max_age,self.require_calibration)
                         except OffsetUnavailable as exc:self.reason=str(exc)
                         else:
+                            if preflight is not None:
+                                # Still observing. No arm command or action token exists yet.
+                                fits = preflight(offsets)
+                                if (not 0 <= self.clock()-s['captured_at'] <= self.max_age
+                                        or time.monotonic() >= deadline):
+                                    raise OffsetUnavailable('Pickup expired during measured preflight')
+                                if fits is False:
+                                    self.reason = 'Measured route outside elbow limits'
+                                    return None
+                                if fits is not True:
+                                    raise OffsetUnavailable('Invalid preflight result')
                             token=uuid4().hex
                             self.action=dict(token=token,source=source.lower(),target=target.lower(),before=before,expected=expected,
                                              tolerance_mm=tolerance_mm,offsets=offsets,source_frame=s['frame_id'],

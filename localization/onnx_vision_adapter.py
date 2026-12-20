@@ -86,9 +86,9 @@ class ONNXVisionAdapter:
     def get_piece_offset(self,pos_str):
         return require_offset(self.latest_offsets.get(pos_str.lower()),self.clock(),self.session.max_age)
 
-    def prepare_action(self,source,target,board,timeout=5.,tolerance_mm=1.2):
+    def prepare_action(self,source,target,board,timeout=5.,tolerance_mm=1.2,*,preflight=None):
         if not self.allow_control:raise RuntimeError('This visual source is observation-only')
-        return self.session.request_pick(source,target,board,timeout,tolerance_mm)
+        return self.session.request_pick(source,target,board,timeout,tolerance_mm,preflight=preflight)
 
     def finish_action(self,token,barrier_frame=None):
         self.session.finish_action(token,self._last_capture_id if barrier_frame is None else barrier_frame)

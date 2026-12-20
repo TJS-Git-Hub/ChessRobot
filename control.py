@@ -226,6 +226,19 @@ class ChessArmController:
         if return_to_wait:
             yield from self._return_route(*destination[:2])
 
+    def measured_route_fits(self, start, end, offsets, capture):
+        """Dry run only. Retry solely for a finite elbow limit with a displaced piece."""
+        pickup = offsets[start]
+        victim = offsets[end] if capture else None
+        try:
+            self._compile(self._route(start, end, pickup, (0., 0.), True, victim))
+        except self._ElbowLimit:
+            self._check_stop()
+            if not (any(pickup) or (capture and any(victim))):
+                raise
+            return False
+        return True
+
     def can_plan(self, start, end, capture=False):
         zero = (0.0, 0.0)
         try:
