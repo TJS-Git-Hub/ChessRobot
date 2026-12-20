@@ -120,6 +120,11 @@ class VisionSession:
                             self.verification=dict(status=VerificationStatus.UNCONFIRMED.value,reason=str(exc),frame_id=fid)
                 self.verification.update(action_token=action['token'],barrier_frame=action['barrier_frame'],
                                          finished_at=action['finished_at'])
+                if (self.verification['status'] == VerificationStatus.SUCCESS.value
+                        and 'first_match_at' not in action):
+                    # Use the waiter's clock, not the camera timestamp. A newer
+                    # matching frame must not move the first success past the deadline.
+                    action['first_match_at'] = time.monotonic()
                 self.condition.notify_all();return None
             if self.mode not in ('OBSERVING','CONFLICT'):return None
             if self.baseline is None:
@@ -249,7 +254,10 @@ class VisionSession:
                     if not self.verification or self.verification['status']==VerificationStatus.SUCCESS.value:
                         self.verification=dict(status=VerificationStatus.CANCELLED.value,reason='Stopped',action_token=token)
                         self.condition.notify_all()
-                if self.verification is not None:return copy.deepcopy(self.verification)
+                if self.verification is not None:
+                    if (self.verification['status'] != VerificationStatus.SUCCESS.value
+                            or self.action['first_match_at'] < deadline):
+                        return copy.deepcopy(self.verification)
                 remaining=deadline-time.monotonic()
                 if remaining<=0:
                     self.verification=dict(status=VerificationStatus.TIMEOUT.value,action_token=token,

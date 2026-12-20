@@ -140,4 +140,4 @@ Hardware mode rejects moves that leave every legal reply to an immediate check o
 
 When resuming from vision, the rules reject two pawns of the same side on one file if neither has crossed the river. Observation remains unrestricted.
 
-A board conflict, excessive placement error or missing confirmation blocks the move until manual reconciliation. A conflict before commit still vetoes a match, and later frames cannot clear a failure. Source tests use a synthetic board. Offline model acceptance requires RTMPose and SwinV2 Nano. See the [checklist](docs/vision-readiness.zh-CN.md) for separate photo and auxiliary model checks.
+A board conflict, excessive placement error or missing confirmation blocks the move until manual reconciliation. A conflict before commit still vetoes a match, and later frames cannot clear a failure. The first valid match must be published before the verification deadline, even if the waiting thread resumes later. Source tests use a synthetic board. Offline model acceptance requires RTMPose and SwinV2 Nano. See the [checklist](docs/vision-readiness.zh-CN.md) for separate photo and auxiliary model checks.

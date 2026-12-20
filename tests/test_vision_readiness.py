@@ -301,6 +301,35 @@ class TestTransactions(unittest.TestCase):
         self.session.publish(result(plan['expected'], 4, 10.6), {}, self.session.generation)
         self.assert_terminal(plan, 'UNCONFIRMED')
 
+    def wait_with_delayed_reader(self, plan, first_match):
+        # Simulate the publisher holding the condition until after the deadline.
+        timer = Clock()
+        def publish(timeout):
+            timer.value = first_match
+            self.publish_match(plan, 4)
+            timer.value = 11.2
+            self.publish_match(plan, 5)
+        with patch('localization.vision_session.time') as module, \
+                patch.object(self.session.condition, 'wait', publish):
+            module.monotonic = timer
+            return self.session.wait_verification(plan['token'], 1.)
+
+    def test_late_match_before_reader_resumes_cannot_commit(self):
+        plan = self.prepare_verification()
+        self.assertEqual(self.wait_with_delayed_reader(plan, 11.1)['status'], 'TIMEOUT')
+        self.assert_terminal(plan, 'TIMEOUT')
+
+    def test_match_at_deadline_is_too_late(self):
+        plan = self.prepare_verification()
+        self.assertEqual(self.wait_with_delayed_reader(plan, 11.)['status'], 'TIMEOUT')
+        self.assert_terminal(plan, 'TIMEOUT')
+
+    def test_timely_match_survives_delayed_reader_and_newer_match(self):
+        plan = self.prepare_verification()
+        self.assertEqual(self.wait_with_delayed_reader(plan, 10.9)['status'], 'SUCCESS')
+        self.session.commit_robot_move(plan['token'], self.board, '0304')
+        self.assertEqual(self.session.baseline, plan['expected'])
+
     def test_timeout_prevents_late_commit(self):
         plan = self.prepare_verification()
         self.assertEqual(self.session.wait_verification(plan['token'], 0)['status'], 'TIMEOUT')
