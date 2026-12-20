@@ -77,9 +77,13 @@ class ChessAI:
             return ""
 
         if candidate_filter is not None:
+            legal_count = len(valid_moves)
             valid_moves = [m for m in valid_moves if candidate_filter(m)]
             if not valid_moves:
-                raise RuntimeError("No legal move passes the motion and check-response constraints")
+                raise RuntimeError(
+                    "No legal move passes the motion and check-response constraints "
+                    f"({legal_count} legal moves remain, game not over)."
+                )
 
         def choose(ranked):
             # Test expensive continuations in score order and stop at the

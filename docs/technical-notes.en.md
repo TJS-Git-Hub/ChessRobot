@@ -169,7 +169,7 @@ If the requested total displacement on an axis is at most 0.1 mm, its loop incre
 | PC to servos | CH347 USB bridge, I2C address `0x40`, PCA9685. |
 | Channels | Base 0, shoulder 4, elbow 8, wrist 12. |
 | PWM timing | Prescaler 121, approximately 50 Hz; channel-specific pulse limits. |
-| Pulse conversion | `tick = int(clamped_us / 20000 * 4096)`. |
+| Pulse conversion | `tick = int(u / 20000 * 4096)`. |
 | Electromagnet | GPIO2 mask `0x04` commands the relay. |
 
 The PC sends I2C/GPIO commands through the USB bridge, coordinating servo and electromagnet interfaces without measured joint-position feedback.
@@ -218,7 +218,7 @@ D=\sqrt{R^2+z^2},\qquad |L_2-L_3|\le D\le L_2+L_3
 
 ### PWM and move selection
 
-In the PWM equation, u is the clamped pulse width in microseconds. Apply channel limits before converting to PCA9685 ticks. The network selects the highest score within the candidate set M returned by the rule module. Candidate validity is limited by that module implementation.
+In the PWM equation, u is the requested pulse width in microseconds. A command is rejected if u or the nominal pulse represented by its tick falls outside the channel limits. M is the highest-priority nonempty candidate set after rule checks and, in hardware mode, motion and reply checks. The network ranks moves within that set.
 
 ```math
 n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{m\in\mathcal{M}} f(S)_{\mathrm{idx}(m)}
@@ -230,7 +230,7 @@ n=\left\lfloor\frac{u}{20000}\times4096\right\rfloor,\qquad a^{\star}=\arg\max_{
 
 `game/board.py` tracks turns and move history and excludes self-check and facing generals. A side without legal moves loses, including when not in check. Repetition adjudication is outside the current rules.
 
-`ChessNet` uses three 3 × 3 convolutional layers with channels 14 → 64 → 128 → 128, then linear layers 11,520 → 1,024 → 8,100. Input is a 14 × 10 × 9 piece-location tensor. An output index is `(source_row * 9 + source_col) * 90 + destination_row * 9 + destination_col`. The highest-scoring candidate returned by the rule module is selected.
+`ChessNet` uses three 3 × 3 convolutional layers with channels 14 → 64 → 128 → 128, then linear layers 11,520 → 1,024 → 8,100. Input is a 14 × 10 × 9 piece-location tensor. An output index is `(source_row * 9 + source_col) * 90 + destination_row * 9 + destination_col`. Selection uses the highest score within the preferred feasible set.
 
 Hardware mode requires `game/aaa.pth`. The PyTorch CNN ranks legal moves whose nominal trajectories pass the servo checks. Random fallback is confined to software play. The loader requires matching parameter keys, shapes and finite values.
 
@@ -304,6 +304,6 @@ These materials preserve physical evidence from the course prototype. They illus
 
 New results should state version, hardware, data/test conditions, metric, sample count, and limitations. Referenced implementations retain their licenses; contributions should identify the actual project-specific work.
 
-2026-12-20 · Confirm the arm is at (220, 50, 150) mm before using `--confirm-wait-pose`. The controller rechecks all interpolated points with measured offsets, including captures and the return path, before issuing any commands. In the `e6 → e5` regression, 13 of 44 replies passed and 31 were blocked by pulse limits.
+2026-12-20 · Confirm the arm is at (220, 50, 150) mm before using `--confirm-wait-pose`. The controller rechecks all interpolated points with measured offsets, including captures and the return path, before issuing any commands. If a straight transfer exceeds the elbow limit, the planner checks a two-leg path over `e4` at Z = 70 mm. With zero offsets, 73 of 90 pickup paths pass. The other 17 contact points include all nine in Black’s palace. After `e6 → e5`, 25 of 44 legal replies pass the trajectory check. Across the 73 reachable points, all 5,256 ordered pairs passed preflight both with and without a capture, including the return to the waiting pose. These 10,512 zero-offset trajectories were checked independently of chess legality.
 
-Hardware mode rejects moves that leave every legal reply to an immediate check outside the arm’s range. On Black’s first two turns, the planner prefers moves that leave a reachable continuation for every legal Red reply, including quiet threats. If none qualify on the second turn, it still prioritizes responses to consecutive checks. Later turns extend the search only for consecutive checks. Preflight and output use the same 12-bit PWM conversion. Both the requested pulse and its nominal encoded width must fall within the calibrated limits. During motion, board inference pauses while camera and hand checks continue. A detected hand, lost frame or stale check stops further commands and leaves the last confirmed position unchanged. Frames expire after 0.60 s and hand observations after 0.50 s. During motion, any detected hand trips the stop because the board outline is unreliable. Reconcile the board and arm position before restarting. Calibration requires a non-placeholder identifier.
+Hardware mode rejects moves that leave every legal reply to an immediate check outside the arm’s range. At each turn the planner prefers candidates that preserve a reachable response to Red’s next move, including quiet setups. It also examines replies to successive checks. When no candidate passes the required checks, motion stops and the rules result remains separate. Preflight and output use the same 12-bit PWM conversion. Both the requested pulse and its nominal encoded width must fall within the calibrated limits. During motion, board inference pauses while camera and hand checks continue. A detected hand, lost frame or stale check stops further commands and leaves the last confirmed position unchanged. Frames expire after 0.60 s and hand observations after 0.50 s. During motion, any detected hand trips the stop because the board outline is unreliable. Reconcile the board and arm position before restarting. Calibration requires a non-placeholder identifier.

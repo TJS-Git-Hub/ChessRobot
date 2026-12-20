@@ -49,8 +49,46 @@ class MotionLimits(unittest.TestCase):
                     (self.arm.capture if take else self.arm.pick_and_place)(start, end)
                 self.assertFalse(self.hw.magnets or self.hw.pulses)
             self.assertEqual((self.arm.cur_x, self.arm.cur_y, self.arm.cur_z), self.arm.WAIT_XYZ)
-        self.assertEqual(len(rejected), 31)
-        self.assertIn('i0i1', rejected)  # Both endpoints pass, the path does not.
+        self.assertEqual(len(rejected), 19)
+        self.assertNotIn('i0i1', rejected)
+        self.assertIn('b0a2', rejected)
+
+    def test_clearance_transfer_restores_only_reachable_contacts(self):
+        blocked = {c+str(row) for row in (0, 1) for c in 'bcdefgh'} | {'d2', 'e2', 'f2'}
+        for row in range(10):
+            for col in 'abcdefghi':
+                square = col + str(row)
+                xyz = self.arm.board_to_physical(square)
+                if square in blocked:
+                    with self.assertRaises(MotionError):
+                        self.arm.checked_pwm(xyz)
+                else:
+                    self.arm.checked_pwm(xyz)
+                other = 'e5' if square != 'e5' else 'e4'
+                self.assertEqual(self.arm.can_plan(square, other), square not in blocked, square)
+                self.assertEqual(self.arm.can_plan(other, square, capture=True), square not in blocked, square)
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_retry_discards_partial_chord_and_rechecks_both_legs(self):
+        arm = self.arm
+        target = (*arm.board_to_physical('i0')[:2], config.SAFE_Z)
+        with self.assertRaises(MotionError):
+            list(arm._segment(arm.WAIT_XYZ, target, 1.2))
+        via = (*arm.board_to_physical('e4')[:2], config.SAFE_Z)
+        commands = arm._transfer(arm.WAIT_XYZ, target, 1.2)
+        self.assertEqual(commands[-1][0], target)
+        self.assertEqual(sum(p == via for p, _, _ in commands), 1)
+        self.assertTrue(all(p[2] >= config.SAFE_Z for p, _, _ in commands))
+        self.assertEqual(commands[0], next(arm._segment(arm.WAIT_XYZ, via, 1.2)))
+        with patch.object(arm, 'checked_pwm', side_effect=lambda p: self.reject_via(p, via)):
+            with self.assertRaisesRegex(MotionError, 'via blocked'):
+                arm.pick_and_place('i0', 'i1')
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def reject_via(self, point, via):
+        if point == via:
+            raise MotionError('via blocked')
+        return ChessArmController.checked_pwm(self.arm, point)
 
     def test_expiry_and_invalid_pulse_precede_commands(self):
         with self.assertRaisesRegex(RuntimeError, 'expired'):
@@ -141,7 +179,11 @@ class MotionLimits(unittest.TestCase):
                 controller = Mock(board=board, stop_event=threading.Event())
                 accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
                 self.assertTrue(accepts(unsafe))
-                self.assertFalse(accepts(unsafe, checks=2))
+                # Preserve the original regression with linear interpolation.
+                with patch.object(self.arm, '_transfer', self.arm._segment):
+                    linear = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+                    self.assertFalse(linear(unsafe, checks=2))
+                self.assertEqual(accepts(unsafe, checks=2), first in ('1715', '7775', '7770'))
                 self.assertTrue(accepts(alternative, checks=2))
                 self.assertEqual(board.snapshot(), state)
                 self.assertEqual(board.move_history, [first])
@@ -185,7 +227,10 @@ class MotionLimits(unittest.TestCase):
                 controller = Mock(board=board, stop_event=threading.Event())
                 accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
                 self.assertTrue(accepts(unsafe, checks=2))
-                self.assertFalse(accepts(unsafe, checks=2, quiet=True))
+                with patch.object(self.arm, '_transfer', self.arm._segment):
+                    linear = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+                    self.assertFalse(linear(unsafe, checks=2, quiet=True))
+                self.assertEqual(accepts(unsafe, checks=2, quiet=True), line == '1715 1214 7774')
                 self.assertTrue(accepts(alternative, checks=2, quiet=True))
                 for move in (alternative, threat):
                     self.assertTrue(board.is_move_valid(move))
@@ -193,6 +238,38 @@ class MotionLimits(unittest.TestCase):
                 follow_up = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
                 self.assertTrue(any(follow_up(m) for m in board.get_all_legal_moves(False)))
                 self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_quiet_threat_after_the_opening(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        for line, unsafe, alternative in [
+            ('0908 1215 2625 1514 0838', '1434', '1444'),
+            ('0908 1215 2625 7274 0838', '7434', '7444'),
+        ]:
+            board = ChessBoard()
+            for move in line.split():
+                self.assertTrue(board.is_move_valid(move))
+                board.make_move(move)
+            controller = Mock(board=board, stop_event=threading.Event())
+            accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+            self.assertTrue(accepts(unsafe, checks=2))
+            self.assertFalse(accepts(unsafe, checks=2, quiet=True))
+            self.assertTrue(accepts(alternative, checks=2, quiet=True))
+            board.make_move(alternative)
+            self.assertFalse(board.is_move_valid('3834'))
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
+
+    def test_forced_palace_move_is_not_a_rules_loss(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        board = ChessBoard()
+        grid = [list('R...k....')] + [list('.........') for _ in range(8)] + [list('...K.....')]
+        board.load_vision_grid(grid, red_turn=False)
+        self.assertEqual(board.get_all_legal_moves(False), ['4041'])
+        self.assertEqual(board.check_game_over(), '')
+        controller = Mock(board=board, stop_event=threading.Event())
+        self.assertFalse(ChessRobotOrchestrator._hardware_filter(controller, self.arm)('4041'))
+        self.assertFalse(self.hw.pulses or self.hw.magnets)
 
     def test_tick_limits_precede_all_writes(self):
         from hardware import PCA9685Driver, pwm_tick

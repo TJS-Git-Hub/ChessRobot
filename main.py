@@ -224,13 +224,13 @@ class ChessRobotOrchestrator:
             feasible = self._hardware_filter(planner)
             # The extra ply is a preference, never a reason to discard
             # the only safe evasion in a forced line.
-            # On Black's second move prefer coverage of quiet threats as well.
-            # If no such line exists, still prioritize consecutive check replies.
-            second = len(self.board.move_history) == 3
+            # A quiet setup can strand the arm beyond the opening too.
+            # On the first move the filter already includes all replies.
+            check_setups = len(self.board.move_history) != 1
             move = self.ai.get_best_move(
                 candidate_filter=feasible,
-                candidate_preference=lambda m: feasible(m, checks=2, quiet=second),
-                fallback_preference=(lambda m: feasible(m, checks=2)) if second else None,
+                candidate_preference=lambda m: feasible(m, checks=2, quiet=check_setups),
+                fallback_preference=(lambda m: feasible(m, checks=2)) if check_setups else None,
             )
             if self.stop_event.is_set():
                 return False

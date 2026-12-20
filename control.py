@@ -98,7 +98,8 @@ class ChessArmController:
             try:
                 pwm_tick(channel, us)
             except ValueError as exc:
-                raise MotionError(f"{exc} at {point}; no pickup started") from exc
+                error = self._ElbowLimit if channel == 8 and math.isfinite(us) else MotionError
+                raise error(f"{exc} at {point}; no pickup started") from exc
         return pulses
 
     def _check_stop(self):
@@ -117,6 +118,38 @@ class ChessArmController:
         self._send(point, self.checked_pwm(point))
         return True
 
+    class _ElbowLimit(MotionError):
+        """Elbow command rejected during preflight."""
+
+    def _segment(self, origin, target, duration):
+        steps = max(1, int(duration * 50))
+        delta = tuple(b-a if abs(b-a) > 0.1 else 0.0 for a, b in zip(origin, target))
+        for i in range(1, steps + 1):
+            point = target if i == steps else tuple(a+d*i/steps for a, d in zip(origin, delta))
+            yield point, self.checked_pwm(point), duration / steps
+
+    def _transfer(self, origin, target, duration):
+        # Discard the entire failed chord. Route only between the clearance
+        # plane and WAIT or across that plane, never during vertical contact.
+        try:
+            return list(self._segment(origin, target, duration))
+        except self._ElbowLimit:
+            if (min(origin[2], target[2]) != config.SAFE_Z or duration <= 0
+                    or origin[:2] == target[:2]
+                    or (origin[2] != target[2] and self.WAIT_XYZ not in (origin, target))):
+                raise
+            self.checked_pwm(target)
+            via = (0.0, self.board_to_physical('e4')[1], config.SAFE_Z)
+            if via in (origin, target):
+                raise
+            # Neither leg should require a faster nominal Cartesian transfer.
+            speed = math.dist(origin, target) / duration
+            commands = []
+            for start, end in ((origin, via), (via, target)):
+                seconds = max(duration, math.dist(start, end) / speed)
+                commands.extend(self._segment(start, end, seconds))
+            return commands
+
     def _compile(self, route):
         """Compile every segment before sending any PWM or magnet command."""
         self._check_stop()
@@ -129,11 +162,7 @@ class ChessArmController:
             if target is None:
                 commands.append((None, magnet, duration))
                 continue
-            steps = max(1, int(duration * 50))
-            delta = tuple(b-a if abs(b-a) > 0.1 else 0.0 for a, b in zip(origin, target))
-            for i in range(1, steps + 1):
-                point = target if i == steps else tuple(a+d*i/steps for a, d in zip(origin, delta))
-                commands.append((point, self.checked_pwm(point), duration / steps))
+            commands.extend(self._transfer(origin, target, duration))
             origin = target
         return commands
 
