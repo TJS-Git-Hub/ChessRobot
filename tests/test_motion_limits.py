@@ -90,6 +90,9 @@ class MotionLimits(unittest.TestCase):
             self.assertEqual(ai.get_best_move(candidate_filter=feasible), '0001')
             self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda _: False), '0001')
             self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda m: m == '0002'), '0002')
+            preferred = Mock(return_value=True)
+            self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=preferred), '0001')
+            preferred.assert_called_once_with('0001')
             with self.assertRaisesRegex(RuntimeError, 'No legal move'):
                 ai.get_best_move(candidate_filter=lambda _: False)
             self.assertFalse(self.hw.pulses or self.hw.magnets)
@@ -121,6 +124,26 @@ class MotionLimits(unittest.TestCase):
             board.make_move(check)
             self.assertTrue(board.is_in_check(False))
             self.assertEqual(len(board.get_all_legal_moves(False)), 6)
+
+    def test_opening_preference_also_considers_quiet_threats(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        for first, unsafe, alternative in [
+                ('1715', '4344', '1214'), ('7775', '4344', '1214'),
+                ('7770', '2324', '1214'), ('0908', '2324', '1215'),
+                ('8988', '6364', '1215')]:
+            with self.subTest(first=first):
+                board = ChessBoard()
+                board.make_move(first)
+                state = board.snapshot()
+                controller = Mock(board=board, stop_event=threading.Event())
+                accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+                self.assertTrue(accepts(unsafe))
+                self.assertFalse(accepts(unsafe, checks=2))
+                self.assertTrue(accepts(alternative, checks=2))
+                self.assertEqual(board.snapshot(), state)
+                self.assertEqual(board.move_history, [first])
+                self.assertFalse(self.hw.pulses or self.hw.magnets)
 
     def test_repeated_checks_need_a_reachable_continuation(self):
         from main import ChessRobotOrchestrator

@@ -169,6 +169,11 @@ class ChessRobotOrchestrator:
                 reachable[key] = planner.can_plan(start, end, capture)
             return reachable[key]
 
+        # On the first response, include quiet setups as well as checks.
+        # Try a reply that refuted an earlier candidate first, when still legal.
+        opening = len(self.board.move_history) == 1
+        refutations = set()
+
         def can_answer(position, candidate, checks_left):
             if self.stop_event.is_set() or not fits(position, candidate):
                 return False
@@ -176,24 +181,27 @@ class ChessRobotOrchestrator:
             after.board = [row[:] for row in position]
             after.red_turn = False
             after.make_move(candidate)
-            # Search only forcing replies. A true mate is a game result, not
-            # a motion failure. A legal evasion must itself survive the next
-            # check when one more level of lookahead remains.
-            for reply in after.get_all_legal_moves(True):
+            replies = after.get_all_legal_moves(True)
+            include_quiet = opening and checks_left == 2
+            if include_quiet:
+                replies.sort(key=lambda move: move not in refutations)
+            for reply in replies:
                 if self.stop_event.is_set():
                     return False
                 probe = ChessBoard()
                 probe.board = after.snapshot()
                 probe.make_move(reply)
-                if not probe.is_in_check(False):
+                if not include_quiet and not probe.is_in_check(False):
                     continue
-                evasions = probe.get_all_legal_moves(False)
-                if not evasions:
+                answers = probe.get_all_legal_moves(False)
+                if not answers:  # Mate or stalemate is a game result.
                     continue
                 if checks_left == 1:
-                    if not any(fits(probe.board, m) for m in evasions):
+                    if not any(fits(probe.board, m) for m in answers):
                         return False
-                elif not any(can_answer(probe.board, m, checks_left - 1) for m in evasions):
+                elif not any(can_answer(probe.board, m, checks_left - 1) for m in answers):
+                    if include_quiet:
+                        refutations.add(reply)
                     return False
             return True
 
@@ -214,8 +222,8 @@ class ChessRobotOrchestrator:
             # Rank only feasible moves. Keep CH347 closed until fresh vision is available.
             planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
             feasible = self._hardware_filter(planner)
-            # One check is a hard constraint. Prefer a second reachable answer
-            # without excluding the only safe evasion in a forced line.
+            # The extra ply is a preference, never a reason to discard
+            # the only safe evasion in a forced line.
             move = self.ai.get_best_move(candidate_filter=feasible,
                                          candidate_preference=lambda m: feasible(m, checks=2))
             if self.stop_event.is_set():

@@ -81,14 +81,16 @@ class ChessAI:
             if not valid_moves:
                 raise RuntimeError("No legal move passes the motion and check-response constraints")
 
-        if candidate_preference is not None and len(valid_moves) > 1:
-            preferred = [m for m in valid_moves if candidate_preference(m)]
-            if preferred:
-                valid_moves = preferred
+        def choose(ranked):
+            # Test expensive continuations in score order and stop at the
+            # first match. The best feasible move remains the fallback.
+            if candidate_preference is not None and len(ranked) > 1:
+                return next((m for m in ranked if candidate_preference(m)), ranked[0])
+            return ranked[0]
 
-        # 如果没有模型，直接随机退化处理
         if not self.model_loaded:
-            return random.choice(valid_moves)
+            random.shuffle(valid_moves)
+            return choose(valid_moves)
 
         # 1. 提取当前棋盘特征
         state_tensor = self.board.get_state_tensor()
@@ -100,8 +102,7 @@ class ChessAI:
             logits = self.model(state_tensor).squeeze(0)  # 尺寸: [8100]
 
         # 3. 掩码过滤：只看合法的走步
-        best_move = None
-        max_logit = -float('inf')
+        scores = {}
 
         for move in valid_moves:
             # 计算该合法走法对应的张量索引
@@ -111,12 +112,10 @@ class ChessAI:
             # 获取神经网络给这个动作打的分
             score = logits[idx].item()
 
-            # 记录最高分的合法动作
-            if score > max_logit:
-                max_logit = score
-                best_move = move
+            if not math.isfinite(score):
+                raise RuntimeError("Invalid decision score")
+            scores[move] = score
 
-        if best_move is None or not math.isfinite(max_logit):
-            raise RuntimeError("Invalid decision score")
-        print(f"🤖 深度学习模型决策: {best_move} (logit: {max_logit:.2f})")
+        best_move = choose(sorted(valid_moves, key=scores.get, reverse=True))
+        print(f"🤖 深度学习模型决策: {best_move} (logit: {scores[best_move]:.2f})")
         return best_move
