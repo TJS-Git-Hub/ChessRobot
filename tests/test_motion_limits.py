@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import config
 from control import ChessArmController, MotionError
@@ -60,6 +60,37 @@ class MotionLimits(unittest.TestCase):
         with self.assertRaises(MotionError):
             self.arm.pick_and_place('a0', 'a3', start_offset=(float('nan'), 0))
         self.assertFalse(self.hw.magnets or self.hw.pulses)
+
+    def test_hardware_policy_filters_before_ranking(self):
+        try:
+            import torch
+            from game.ai import ChessAI
+        except ModuleNotFoundError as exc:
+            if exc.name != 'torch':
+                raise
+            self.skipTest('PyTorch is required for the decision network')
+        board = ChessBoard()
+        board.make_move('4645')
+        with patch('game.ai.os.path.exists', return_value=False), patch('game.ai.ChessNet') as net:
+            with self.assertRaises(FileNotFoundError):
+                ChessAI(board, require_weights=True)
+            ai = ChessAI(board)
+            ai.model_loaded = True
+            logits = torch.zeros((1, 8100))
+            logits[0, 90 + 18] = 4  # b0 -> a2, legal but outside pulse limits
+            logits[0, 9] = 3        # a0 -> a1
+            net.return_value.to.return_value.return_value = logits
+
+            def feasible(move):
+                x, y, u, v = map(int, move)
+                return self.arm.can_plan('abcdefghi'[x] + str(y), 'abcdefghi'[u] + str(v),
+                                         board.board[v][u] is not None)
+
+            self.assertEqual(ai.get_best_move(), '1002')
+            self.assertEqual(ai.get_best_move(candidate_filter=feasible), '0001')
+            with self.assertRaisesRegex(RuntimeError, 'No legal move'):
+                ai.get_best_move(candidate_filter=lambda _: False)
+            self.assertFalse(self.hw.pulses or self.hw.magnets)
 
     def test_mate_and_stalemate(self):
         board = ChessBoard()
