@@ -88,6 +88,8 @@ class MotionLimits(unittest.TestCase):
 
             self.assertEqual(ai.get_best_move(), '1002')
             self.assertEqual(ai.get_best_move(candidate_filter=feasible), '0001')
+            self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda _: False), '0001')
+            self.assertEqual(ai.get_best_move(candidate_filter=feasible, candidate_preference=lambda m: m == '0002'), '0002')
             with self.assertRaisesRegex(RuntimeError, 'No legal move'):
                 ai.get_best_move(candidate_filter=lambda _: False)
             self.assertFalse(self.hw.pulses or self.hw.magnets)
@@ -119,6 +121,29 @@ class MotionLimits(unittest.TestCase):
             board.make_move(check)
             self.assertTrue(board.is_in_check(False))
             self.assertEqual(len(board.get_all_legal_moves(False)), 6)
+
+    def test_repeated_checks_need_a_reachable_continuation(self):
+        from main import ChessRobotOrchestrator
+        import threading
+        for first, second, check in [('1715', '7747', '1545'), ('7775', '1747', '7545')]:
+            board = ChessBoard()
+            for move in (first, '4344', second):
+                board.make_move(move)
+            original = board.snapshot()
+            controller = Mock(board=board, stop_event=threading.Event())
+            accepts = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+            self.assertTrue(accepts('6364'))
+            self.assertFalse(accepts('6364', checks=2))
+            self.assertTrue(accepts('1214', checks=2))
+            self.assertEqual(board.snapshot(), original)
+            self.assertEqual(board.move_history, [first, '4344', second])
+            board.make_move('1214')
+            board.make_move(check)
+            next_turn = ChessRobotOrchestrator._hardware_filter(controller, self.arm)
+            self.assertTrue(any(next_turn(m) for m in board.get_all_legal_moves(False)))
+            controller.stop_event.set()
+            self.assertFalse(next_turn('4445'))
+            self.assertFalse(self.hw.pulses or self.hw.magnets)
 
     def test_mate_and_stalemate(self):
         board = ChessBoard()

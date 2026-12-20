@@ -169,26 +169,36 @@ class ChessRobotOrchestrator:
                 reachable[key] = planner.can_plan(start, end, capture)
             return reachable[key]
 
-        def feasible(candidate):
-            if self.stop_event.is_set() or not fits(cells, candidate):
+        def can_answer(position, candidate, checks_left):
+            if self.stop_event.is_set() or not fits(position, candidate):
                 return False
             after = ChessBoard()
-            after.board = [row[:] for row in cells]
+            after.board = [row[:] for row in position]
             after.red_turn = False
             after.make_move(candidate)
-            # Avoid a response that allows an immediate check whose legal
-            # evasions are all outside arm limits. Checkmate stays a game result.
+            # Search only forcing replies. A true mate is a game result, not
+            # a motion failure. A legal evasion must itself survive the next
+            # check when one more level of lookahead remains.
             for reply in after.get_all_legal_moves(True):
                 if self.stop_event.is_set():
                     return False
                 probe = ChessBoard()
                 probe.board = after.snapshot()
                 probe.make_move(reply)
-                if probe.is_in_check(False):
-                    evasions = probe.get_all_legal_moves(False)
-                    if evasions and not any(fits(probe.board, m) for m in evasions):
+                if not probe.is_in_check(False):
+                    continue
+                evasions = probe.get_all_legal_moves(False)
+                if not evasions:
+                    continue
+                if checks_left == 1:
+                    if not any(fits(probe.board, m) for m in evasions):
                         return False
+                elif not any(can_answer(probe.board, m, checks_left - 1) for m in evasions):
+                    return False
             return True
+
+        def feasible(candidate, *, checks=1):
+            return can_answer(cells, candidate, checks)
         return feasible
 
     def _robot_move(self):
@@ -203,7 +213,13 @@ class ChessRobotOrchestrator:
                 raise RuntimeError('Hardware mode requires loaded decision weights')
             # Rank only feasible moves. Keep CH347 closed until fresh vision is available.
             planner = self.arm if self.arm is not None else ChessArmController(hardware=object(), auto_home=False)
-            move = self.ai.get_best_move(candidate_filter=self._hardware_filter(planner))
+            feasible = self._hardware_filter(planner)
+            # One check is a hard constraint. Prefer a second reachable answer
+            # without excluding the only safe evasion in a forced line.
+            move = self.ai.get_best_move(candidate_filter=feasible,
+                                         candidate_preference=lambda m: feasible(m, checks=2))
+            if self.stop_event.is_set():
+                return False
         else:
             move=self.ai.get_best_move()
         if not move:return False

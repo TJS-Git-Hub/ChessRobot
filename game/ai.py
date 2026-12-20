@@ -69,7 +69,7 @@ class ChessAI:
         y2, x2 = divmod(dst, 9)
         return f"{x1}{y1}{x2}{y2}"
 
-    def get_best_move(self, candidate_filter=None) -> str:
+    def get_best_move(self, candidate_filter=None, *, candidate_preference=None) -> str:
         """获取AI最佳走法"""
         # 获取当前黑方所有合法的候选走法
         valid_moves = self.board.get_all_legal_moves(is_red=False)
@@ -79,7 +79,12 @@ class ChessAI:
         if candidate_filter is not None:
             valid_moves = [m for m in valid_moves if candidate_filter(m)]
             if not valid_moves:
-                raise RuntimeError("No legal move passes the motion and immediate check-response constraints")
+                raise RuntimeError("No legal move passes the motion and check-response constraints")
+
+        if candidate_preference is not None and len(valid_moves) > 1:
+            preferred = [m for m in valid_moves if candidate_preference(m)]
+            if preferred:
+                valid_moves = preferred
 
         # 如果没有模型，直接随机退化处理
         if not self.model_loaded:
