@@ -95,6 +95,10 @@ class ChessRobotOrchestrator:
         self.last_verification=None;self.error=None
         if enable_hardware and (not self.calibration.calibrated or not self.calibration.compatible_with_robot()):
             raise ValueError('Hardware mode needs a verified calibration matching the existing robot grid')
+        if enable_hardware:
+            for cal in (self.calibration, getattr(vision, 'calibration', None)):
+                if str(getattr(cal, 'calibration_id', '')).strip().lower().startswith('simulation-only'):
+                    raise ValueError('Simulation-only calibration cannot be used in hardware mode')
         if enable_hardware and not wait_pose_confirmed:
             raise ValueError('Confirm the starting pose (220, 50, 150) mm with --confirm-wait-pose')
         if not observation_only and arm is None and not enable_hardware:

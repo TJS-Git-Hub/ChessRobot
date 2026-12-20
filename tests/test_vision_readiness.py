@@ -250,5 +250,20 @@ class TestProductionIntegration(unittest.TestCase):
         with patch('cv2.VideoCapture',side_effect=AssertionError('Camera forbidden')):
             with self.assertRaises(ValueError):ChessRobotOrchestrator(enable_hardware=True,observation_only=False)
 
+    def test_hardware_rejects_simulation_calibration_before_startup(self):
+        from main import ChessRobotOrchestrator
+        from types import SimpleNamespace
+        measured = VisionCalibration(calibrated=True, calibration_id='board-01')
+        with patch('main.ONNXVisionAdapter', side_effect=AssertionError('Vision started')), \
+                patch('localization.live_vision.LatestCamera', side_effect=AssertionError('Camera started')):
+            for identifier in ('SIMULATION-ONLY-NOT-PHYSICAL', '  Simulation-Only  '):
+                sim = VisionCalibration(calibrated=True, calibration_id=identifier)
+                self.assertTrue(sim.compatible_with_robot())
+                for cal, vision in ((sim, None), (measured, SimpleNamespace(calibration=sim))):
+                    with self.subTest(identifier=identifier, injected=vision is not None):
+                        with self.assertRaisesRegex(ValueError, 'Simulation-only'):
+                            ChessRobotOrchestrator(enable_hardware=True, observation_only=False,
+                                wait_pose_confirmed=True, calibration=cal, vision=vision)
+
 
 if __name__=='__main__':unittest.main()
