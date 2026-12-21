@@ -4,7 +4,7 @@ from concurrent.futures import Future
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 from game.board import ChessBoard
@@ -19,6 +19,54 @@ from localization.simulation import FakeCamera,FakeRecognizer,FakeRobot,FirstLeg
 class Clock:
     def __init__(self):self.value=10.
     def __call__(self):return self.value
+
+
+class TestCameraProgress(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.vision = ONNXVisionAdapter(Mock(), clock=self.clock)
+        self.addCleanup(self.vision.close)
+        self.packet = CameraFrame(1, 10., np.ones((64, 360, 3), np.uint8))
+        self.stream = Mock(stopped=False, error=None)
+
+    def frames(self, steps):
+        sequence = iter(steps)
+        def read():
+            self.clock.value, packet = next(sequence)
+            return packet
+        self.stream.read.side_effect = read
+
+    def test_frozen_or_missing_frame_still_polls_monitor_keys(self):
+        self.frames([(10., self.packet), (10.7, self.packet), (10.8, None)])
+        with patch.object(cv2, 'imshow') as show, patch.object(cv2, 'waitKey', side_effect=[-1,-1,27]) as key:
+            self.vision.run(self.stream)
+        self.assertEqual(key.call_count, 3)
+        self.assertEqual(show.call_count, 2)  # frame and one stall warning
+        self.assertIsNone(self.vision.error)
+        self.assertFalse(self.vision.ready_event.is_set())
+
+    def test_frozen_cache_cannot_reset_stream_timeout(self):
+        self.vision.headless = True
+        stale = CameraFrame(2, 10., self.packet.image)
+        self.frames([(10., self.packet), (11., None), (11.7, self.packet), (12.1, stale)])
+        with patch.object(cv2, 'waitKey') as key, self.assertRaisesRegex(RuntimeError, 'Camera stream lost'):
+            self.vision.run(self.stream)
+        key.assert_not_called()
+        self.assertIsNone(self.vision.get_snapshot())
+        self.assertTrue(self.vision.stopped)
+
+    def test_new_frame_resets_frozen_timer_and_restores_callback(self):
+        self.vision.ui_callback = Mock()
+        recovered = CameraFrame(2, 17.3, self.packet.image)
+        self.frames([(10., None), (15., None), (15.5, CameraFrame(1, 15.5, self.packet.image)),
+                     (16.2, None), (17.3, recovered),
+                     (17.6, None), (19.4, None)])
+        with patch.object(cv2, 'waitKey') as key, self.assertRaisesRegex(RuntimeError, 'Camera stream lost'):
+            self.vision.run(self.stream)
+        key.assert_not_called()
+        self.assertEqual(self.stream.read.call_count, 7)
+        self.assertEqual(self.vision.ui_callback.call_count, 3)
+        np.testing.assert_array_equal(self.vision.ui_callback.call_args.args[0], recovered.image)
 
 
 class TestAsynchronousSafety(unittest.TestCase):

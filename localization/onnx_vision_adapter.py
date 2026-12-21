@@ -270,38 +270,58 @@ class ONNXVisionAdapter:
 
     def run(self,stream):
         hands=None
-        missing_since=None;seen_packet=False
-        last_display=-1
+        last_fresh_id = None
+        display_shape = None
+        stall_shown = False
         try:
             if self.require_hand_check:
                 if self.hand_model is None:raise RuntimeError('Live integration requires --hand-model')
                 hands=LatestHands(stream,HandCheck(self.hand_model)).start()
                 self._hand_worker = hands
+            last_progress = self.clock()
             while not self.stopped and not self.session.closed:
                 if getattr(stream,'stopped',False):break
                 packet=stream.read()
-                if packet is None:
-                    if missing_since is None:missing_since=self.clock()
-                    worker=getattr(stream,'thread',None)
-                    if ((getattr(stream,'error',None) and worker is not None and not worker.is_alive())
-                            or self.clock()-missing_since>(2 if seen_packet else 10)):
-                        raise RuntimeError(getattr(stream,'error',None) or 'Camera stream lost')
-                else:
-                    missing_since=None;seen_packet=True
                 if packet is not None and not isinstance(packet,CameraFrame):
                     raise TypeError('Gen4 needs a metadata-bearing camera stream')
+                # A blocked capture thread can keep returning its last nonempty packet.
+                now = self.clock()
+                fresh = (packet is not None
+                         and (last_fresh_id is None or packet.frame_id > last_fresh_id)
+                         and 0 <= now - packet.captured_at <= .60)
+                if fresh:
+                    last_progress = now
+                    last_fresh_id = packet.frame_id
+                    stall_shown = False
+                else:
+                    worker = getattr(stream, 'thread', None)
+                    error = getattr(stream, 'error', None)
+                    if ((error and worker is not None and not worker.is_alive())
+                            or now - last_progress > (2 if last_fresh_id is not None else 10)):
+                        raise RuntimeError(error or 'Camera stream lost')
                 if hands is not None and hands.error:raise RuntimeError(hands.error)
                 self.process_packet(packet,hand_record=hands.read() if hands else None)
                 if self.error:raise RuntimeError(self.error)
-                if packet is not None and packet.frame_id!=last_display and self.ui_callback is not None:
-                    self.ui_callback(self.image_geometry.apply(packet.image).copy())
-                    last_display=packet.frame_id
-                elif packet is not None and packet.frame_id!=last_display and not self.headless:
-                    display=packet.image.copy()
-                    cv2.putText(display,self.gate.state+' / '+self.session.mode,(15,30),0,.7,(0,200,200),2)
-                    cv2.imshow('ChessRobot Vision Monitor',display)
-                    last_display=packet.frame_id
-                    if cv2.waitKey(1)&255 in (27,ord('q')):break
+                # Always recheck the motion and hand guards above, even on a duplicate.
+                monitor = self.ui_callback is None and not self.headless
+                if fresh and (monitor or self.ui_callback is not None):
+                    display_shape = packet.image.shape
+                    if self.ui_callback is not None:
+                        self.ui_callback(self.image_geometry.apply(packet.image).copy())
+                    else:
+                        display=packet.image.copy()
+                        cv2.putText(display,self.gate.state+' / '+self.session.mode,(15,30),0,.7,(0,200,200),2)
+                        cv2.imshow('ChessRobot Vision Monitor',display)
+                elif display_shape is not None and not stall_shown and now - last_progress > .60:
+                    warning = np.zeros(display_shape, dtype=np.uint8)
+                    cv2.putText(warning, 'Waiting for camera frame', (15,30), 0, .7, (0,200,200), 2)
+                    if self.ui_callback is not None:
+                        self.ui_callback(warning)
+                    elif monitor:
+                        cv2.imshow('ChessRobot Vision Monitor', warning)
+                    stall_shown = True
+                if monitor and display_shape is not None and (cv2.waitKey(1) & 255) in (27, ord('q')):
+                    break
                 time.sleep(.005)
         except Exception as exc:
             self.error=str(exc);self.session.invalidate('Vision stopped: '+str(exc));raise

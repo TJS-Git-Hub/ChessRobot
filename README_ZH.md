@@ -118,7 +118,7 @@ python -m pip install -r requirements.txt
 python -B main.py --mode simulate
 ```
 
-实时观察、模型准备与标定条件见[第四代启动与验收手册](docs/vision-readiness.zh-CN.md)。[课程原型操作指南](docs/setup.zh-CN.md)保留早期部署记录。
+第四代观察窗口在停帧期间仍响应 Q 和 Esc。收到首帧后，若超过 2 秒没有有效新帧，观察程序会停止。实时观察、模型准备与标定条件见[第四代启动与验收手册](docs/vision-readiness.zh-CN.md)。[课程原型操作指南](docs/setup.zh-CN.md)保留早期部署记录。
 
 ## 后续开发与文档
 
