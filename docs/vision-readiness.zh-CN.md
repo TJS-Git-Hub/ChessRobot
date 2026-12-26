@@ -101,7 +101,7 @@ python -B tools/vision_debug.py --camera 2 --hand-model $visionHandModel --outpu
 
 该入口没有机器人；`R` 只清除当前证据、重新确认，保留已提交的基准，不会把任意新布局直接当作合法走棋。人为重新布阵后，退出重启这个诊断进程以建立新的独立观察局面。多处同时变化会明确进入冲突，不猜测某一步。
 
-查看 `events.jsonl`、`status.json` 和 `monitor_latest.jpg`（高清预览）；统一诊断入口保存 `latest.json`、原图、校正图和预览，走棋候选写入 `events.jsonl`。独立观察窗口显示的是候选，不会提交游戏或触发动作。
+查看 `events.jsonl`、`status.json` 和 `monitor_latest.jpg`（高清预览）；统一诊断入口以 `latest.json` 的 `attachments` 列出有效图片，缺失项为 `null`。原图和预览对应顶层 `frame_id`，校正图对应可信快照的 `snapshot.frame_id`。走棋候选写入 `events.jsonl`。独立观察窗口显示的是候选，不会提交游戏或触发动作。
 
 ## 毫米补偿：现场标定后才可控制
 

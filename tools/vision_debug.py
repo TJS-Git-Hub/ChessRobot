@@ -32,10 +32,20 @@ def serializable(value):
 
 def save(directory,prefix,raw,result,canonical=None,overlay=None):
     directory.mkdir(parents=True,exist_ok=True)
-    (directory/(prefix+'.json')).write_text(json.dumps(result,ensure_ascii=False,indent=2,default=serializable),encoding='utf8')
+    attachments = {}
     for suffix,pixels in (('raw',raw),('canonical',canonical),('preview',overlay)):
-        if pixels is not None and not cv2.imwrite(str(directory/(prefix+'_'+suffix+'.png')),pixels):
-            raise OSError('Diagnostic image could not be saved')
+        path = directory / f'{prefix}_{suffix}.png'
+        attachments[suffix] = path.name if pixels is not None else None
+        if pixels is None:
+            if not path.exists():
+                continue
+            # A reused output directory must not show a previous observation.
+            pixels = np.zeros((80, 400, 3), dtype=np.uint8)
+            cv2.putText(pixels, 'No current ' + suffix + ' image', (15,45), 0, .7, (200,200,200), 2)
+        if not cv2.imwrite(str(path),pixels):
+            raise OSError(f'Diagnostic image could not be saved: {path.name}')
+    payload = dict(result, attachments=attachments)
+    (directory/(prefix+'.json')).write_text(json.dumps(payload,ensure_ascii=False,indent=2,default=serializable),encoding='utf8')
 
 
 def main(argv=None):
@@ -88,22 +98,49 @@ def main(argv=None):
         else:
             video=cv2.VideoCapture(str(args.video))
             if not video.isOpened():raise RuntimeError('Video cannot open')
+        last_progress = time.monotonic()
+        stalled = False
         with (output/'events.jsonl').open('w',encoding='utf8') as log:
             while not args.max_seconds or time.monotonic()-start<args.max_seconds:
                 if camera:
-                    if camera.error:raise RuntimeError(camera.error)
-                    if hands.error:raise RuntimeError(hands.error)
-                    packet=camera.read()
-                    if packet is None:time.sleep(.01);continue
+                    error = camera.error or hands.error
+                    packet = None if error else camera.read()
+                    now = time.monotonic()
+                    fresh = (packet is not None and packet.frame_id > last_frame
+                             and 0 <= now - packet.captured_at <= .60)
+                    if not fresh:
+                        elapsed = now - last_progress
+                        if not stalled and (error or elapsed > .60):
+                            adapter.process_packet(None)
+                            anchors.clear()
+                            labels.clear()
+                            last_event = None
+                            reason = error or 'Waiting for camera frame'
+                            save(output, 'latest', None, dict(state=adapter.gate.state, reason=reason,
+                                 source_kind='camera', frame_id=None, control_ready=False, snapshot=None))
+                            if not args.headless:
+                                warning = np.zeros((180, 640, 3), dtype=np.uint8)
+                                cv2.putText(warning, reason, (15,90), 0, .7, (0,200,200), 2)
+                                cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT', warning)
+                            stalled = True
+                            last_save = -1.
+                        if error or elapsed > (2 if last_frame >= 0 else 10):
+                            raise RuntimeError(error or 'Camera stream lost')
+                        if not args.headless and (cv2.waitKey(1) & 255) in (27, ord('q')):
+                            break
+                        time.sleep(.005)
+                        continue
+                    last_progress = now
+                    stalled = False
                     view=camera
                 else:
                     ok,raw=video.read()
                     if not ok:break
                     frame_id+=1;packet=CameraFrame(frame_id,time.monotonic(),raw)
                     view=SimpleNamespace(actual_size=(raw.shape[1],raw.shape[0]),capture_fps=video.get(cv2.CAP_PROP_FPS),preview_fps=0)
-                if packet.frame_id==last_frame:time.sleep(.005);continue
                 last_frame=packet.frame_id
-                event=adapter.process_packet(packet,hand_record=hands.read() if hands else None)
+                hand_record = hands.read() if hands else None
+                event=adapter.process_packet(packet,hand_record=hand_record)
                 if adapter.error:raise RuntimeError(adapter.error)
                 if event is not None:
                     last_event=event.move_str
@@ -119,7 +156,7 @@ def main(argv=None):
                 if not args.headless:
                     frame=adapter.image_geometry.apply(packet.image)
                     overlay=render(frame,adapter.gate,view,fonts,last_event or '仅视觉观察，无动作',show_offsets,
-                        hands.read().count if hands and hands.read() else 0,adapter.motion.transform,anchors,True,labels,{})
+                        hand_record.count if hand_record else 0,adapter.motion.transform,anchors,True,labels,{})
                     cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT',overlay)
                     key=cv2.waitKey(1)&255
                     if key in (27,ord('q')):break
@@ -127,10 +164,10 @@ def main(argv=None):
                     if key==ord('o'):show_offsets=not show_offsets
                     if key==ord('s'):
                         save(output,datetime.now().strftime('%Y%m%d_%H%M%S_%f'),packet.image,
-                             dict(state=adapter.gate.state,reason=adapter.gate.reason,snapshot=snapshot),canonical,overlay)
+                             dict(state=adapter.gate.state,reason=adapter.gate.reason,frame_id=packet.frame_id,snapshot=snapshot),canonical,overlay)
                 if time.monotonic()-last_save>=1:
                     save(output,'latest',packet.image,dict(state=adapter.gate.state,reason=adapter.gate.reason,
-                         source_kind='camera' if camera else 'video',control_ready=False,snapshot=snapshot),canonical,overlay)
+                         source_kind='camera' if camera else 'video',frame_id=packet.frame_id,control_ready=False,snapshot=snapshot),canonical,overlay)
                     last_save=time.monotonic()
                 if video:
                     fps=video.get(cv2.CAP_PROP_FPS)

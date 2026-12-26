@@ -1,5 +1,4 @@
 import os
-import sys
 import cv2
 import numpy as np
 import time
@@ -17,32 +16,49 @@ class VideoStream:
     def __init__(self, src=1, width=1280, height=720):
         self.cap = cv2.VideoCapture(src)
         if not self.cap.isOpened():
-            print("❌ 无法打开摄像头，请检查 USB 连接！")
-            sys.exit()
+            self.cap.release()
+            raise RuntimeError("无法打开摄像头，请检查 USB 连接")
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.ret, self.frame = self.cap.read()
         self.stopped = False
+        self._sample = None
+        try:
+            self._capture()
+        except Exception:
+            self.stop()
+            raise
+
+    def _capture(self):
+        ok, frame = self.cap.read()
+        if not ok or frame is None:
+            raise RuntimeError("Camera read failed")
+        self._sample = (time.monotonic(), frame)
 
     def start(self):
-        threading.Thread(target=self.update, args=(), daemon=True).start()
+        threading.Thread(target=self.update, daemon=True).start()
         return self
 
     def update(self):
         while not self.stopped:
-            ret, frame = self.cap.read()
-            if ret:
-                self.frame = frame
-            else:
-                time.sleep(0.01)
+            try:
+                self._capture()
+            except Exception:
+                self._sample = None
+                break
 
     def read(self):
-        return self.frame
+        sample = self._sample
+        if self.stopped:
+            return None
+        if sample is None or time.monotonic() - sample[0] > .60:
+            raise RuntimeError("Camera stream lost")
+        return sample[1]
 
     def stop(self):
-        self.stopped = True
-        self.cap.release()
+        if not self.stopped:
+            self.stopped = True
+            self.cap.release()
 
 
 # --- 2. 核心视觉类 ---
@@ -139,6 +155,13 @@ class ChessVisionV15_4:
         self.orientation_confirmed = True
 
     def run(self, vs):
+        try:
+            self._run(vs)
+        finally:
+            vs.stop()
+            cv2.destroyAllWindows()
+
+    def _run(self, vs):
         self.calibrate(vs)
         while True:
             # 【核心修复】：增加硬件存活检测。
@@ -304,9 +327,6 @@ class ChessVisionV15_4:
                 if self.last_stable_board:  # 只有在初始化完成后才允许触发
                     print("▶️ [系统] 收到人工确认信号，开始快照比对...")
                     self.force_detect_move = True
-
-        vs.stop();
-        cv2.destroyAllWindows()
 
     def report_and_compare(self, current_board):
         if not self.last_stable_board:
