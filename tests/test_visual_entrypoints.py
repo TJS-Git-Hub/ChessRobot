@@ -133,6 +133,29 @@ with patch('builtins.print') as log:
  assert vision.force_detect_move
  log.assert_called_once()
  del vision.force_detect_move
+# Populate the display and put another complete observation in Qt's queue.
+import numpy as np
+board = [[None]*9 for _ in range(10)]
+board[0][0] = ("red", "ju")
+def observe():
+ window.comm.video_signal.emit(np.zeros((16,16,3), dtype=np.uint8))
+ window.comm.board_signal.emit(board)
+ window.comm.status_signal.emit("trusted")
+observe()
+assert window.cells[0][0].text() == "车" and window._video_mapping
+assert window.status_box.text() == "trusted"
+worker = threading.Thread(target=observe)
+worker.start()
+worker.join()
+window.emergency_stop()
+app.processEvents()
+assert "已请求停止" in window.status_box.text()
+assert window.cells[0][0].text() == "·"
+assert window._video_mapping is None and window.video_label.pixmap() is None
+window.comm.finished_signal.emit("camera failure")
+observe()
+window.emergency_stop()
+assert "camera failure" in window.status_box.text()
 window.close()
 assert vision.stopped
 assert window.engine_thread.ident is None
@@ -149,6 +172,13 @@ ui_main.ChessRobotOrchestrator=DelayedConstruction
 cancelled.run_engine()
 assert calls and all(x=='shutdown' for x in calls),calls
 cancelled.close()
+# Independent engine shutdown also retires the last observation.
+finished = ChessRobotUI()
+finished.comm.board_signal.emit(board)
+finished.comm.finished_signal.emit("")
+finished.comm.status_signal.emit("trusted")
+assert "已停止" in finished.status_box.text() and finished.cells[0][0].text() == "·"
+finished.close()
 print('OFFSCREEN_GUI_OK')
 """
         env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONDONTWRITEBYTECODE='1')

@@ -26,7 +26,8 @@ class UiComm(QObject):
     log_signal = pyqtSignal(str)       # 日志信号
     video_signal = pyqtSignal(np.ndarray) # 视频帧信号
     board_signal = pyqtSignal(list)    # 棋盘数据信号
-    status_signal = pyqtSignal(str)    # 状态栏信号
+    status_signal = pyqtSignal(str)    # 运行时状态
+    finished_signal = pyqtSignal(str)  # 停机信息独立于观察队列
 
 # [新增] 支持鼠标点击事件的 QLabel
 class ClickableVideoLabel(QLabel):
@@ -68,7 +69,8 @@ class ChessRobotUI(QMainWindow):
         self.comm.log_signal.connect(self.update_log)
         self.comm.video_signal.connect(self.update_video)
         self.comm.board_signal.connect(self.draw_board)
-        self.comm.status_signal.connect(self.status_box.setText)
+        self.comm.status_signal.connect(self.update_status)
+        self.comm.finished_signal.connect(self.engine_finished)
         
         # 接管系统日志
         self._original_stdout = sys.stdout
@@ -173,10 +175,10 @@ class ChessRobotUI(QMainWindow):
     # ============================================================
     def run_engine(self):
         """下棋机器人后端线程"""
+        errors = []
         try:
             self.orchestrator = ChessRobotOrchestrator(self.model_path, **self.engine_options)
             if self._cancel_start.is_set():
-                self.orchestrator.shutdown()
                 return
             # 劫持视觉输出到 UI 信号
             self.orchestrator.vision.ui_callback = self.comm.video_signal.emit
@@ -202,11 +204,16 @@ class ChessRobotUI(QMainWindow):
             self.orchestrator.run()
         except Exception as e:
             print(f"❌ 引擎线程崩溃: {e}")
-            self.comm.status_signal.emit('系统已停止: '+str(e))
+            errors.append(str(e) or type(e).__name__)
         finally:
             if hasattr(self, 'orchestrator'):
-                self.orchestrator.shutdown()
-                if self.orchestrator.error:self.comm.status_signal.emit('系统已停止: '+self.orchestrator.error)
+                try:
+                    self.orchestrator.shutdown()
+                except Exception as exc:
+                    errors.append(str(exc) or type(exc).__name__)
+                if self.orchestrator.error:
+                    errors.append(self.orchestrator.error)
+            self.comm.finished_signal.emit('; '.join(errors))
 
     def start_logic(self):
         if not self._cancel_start.is_set() and not self.engine_thread.is_alive():
@@ -214,17 +221,46 @@ class ChessRobotUI(QMainWindow):
             self.status_box.setText("系统状态: 正在运行")
             self.start_btn.setEnabled(False)
 
-    def emergency_stop(self):
+    def _accept_observation(self):
+        # A queued Qt signal can arrive after the worker has already stopped.
+        engine = getattr(self, 'orchestrator', None)
+        return not self._cancel_start.is_set() and (engine is None or not engine.stop_event.is_set())
+
+    def _retire_observation(self):
         self._cancel_start.set()
+        self.start_btn.setEnabled(False)
+        self._video_mapping = None
+        self.video_label.setText("观察已停止")
+        self._render_board([[None] * 9 for _ in range(10)])
+
+    def engine_finished(self, error):
+        requested = self._cancel_start.is_set()
+        self._retire_observation()
+        if error:
+            self.status_box.setText("系统已停止: " + error)
+        elif not requested:
+            self.status_box.setText("系统状态: 已停止")
+
+    def emergency_stop(self):
+        requested = self._cancel_start.is_set()
+        self._cancel_start.set()
+        engine = getattr(self, 'orchestrator', None)
+        if engine is not None:
+            engine.stop_event.set()
+            if engine.arm is not None:
+                engine.arm.request_stop()
+        if not requested:
+            self.status_box.setText("系统状态: 已请求停止，请检查实物后重新启动")
+        self._retire_observation()
         print("🚨 急停信号发出！")
-        if hasattr(self, 'orchestrator'):
-            self.orchestrator.stop_event.set()
-            if self.orchestrator.arm is not None:self.orchestrator.arm.request_stop()
-            self.orchestrator.vision.stopped=True
-            if hasattr(self.orchestrator.vision,'close'):self.orchestrator.vision.close()
-            if hasattr(self.orchestrator.vs,'close'):self.orchestrator.vs.close()
-            else:self.orchestrator.vs.stop()
-        self.status_box.setText("系统状态: 已请求停止，请检查实物后重新启动")
+        if engine is not None:
+            engine.vision.stopped = True
+            if hasattr(engine.vision, 'close'):
+                engine.vision.close()
+            if hasattr(engine.vs, 'close'):
+                engine.vs.close()
+            else:
+                engine.vs.stop()
 
     def closeEvent(self, event):
         self.emergency_stop()
@@ -236,7 +272,13 @@ class ChessRobotUI(QMainWindow):
     # ============================================================
     # 4. 界面刷新方法 (由信号触发)
     # ============================================================
+    def update_status(self, text):
+        if self._accept_observation():
+            self.status_box.setText(text)
+
     def update_video(self, frame):
+        if not self._accept_observation():
+            return
         # BGR 转 RGB
         rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w, ch = rgb_image.shape
@@ -255,6 +297,10 @@ class ChessRobotUI(QMainWindow):
 
     def draw_board(self, board_matrix):
         """实时更新 UI 上的虚拟棋盘"""
+        if self._accept_observation():
+            self._render_board(board_matrix)
+
+    def _render_board(self, board_matrix):
         for r in range(10):
             for c in range(9):
                 piece = board_matrix[r][c]
