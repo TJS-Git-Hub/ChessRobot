@@ -159,6 +159,22 @@ assert "camera failure" in window.status_box.text()
 window.close()
 assert vision.stopped
 assert window.engine_thread.ident is None
+# Stop after the UI's constructor check but before the engine enters run().
+from main import ChessRobotOrchestrator
+from localization.live_vision import LatestCamera
+from localization.onnx_vision_adapter import ONNXVisionAdapter
+camera=LatestCamera()
+adapter=ONNXVisionAdapter(object(),headless=True,require_hand_check=False)
+pending=ChessRobotUI(engine_options=dict(camera=camera,vision=adapter,headless=True))
+original_run=ChessRobotOrchestrator.run
+def cancel_before_run(engine):
+ pending.emergency_stop()
+ original_run(engine)
+with patch.object(ChessRobotOrchestrator,'run',cancel_before_run):
+ pending.run_engine()
+assert camera.thread.ident is None and pending.orchestrator.vision_thread is None
+assert pending.orchestrator.error is None and '已请求停止' in pending.status_box.text()
+pending.close()
 # Stopping while the model/controller constructor is still loading must cancel
 # startup; it must not start the camera after the window has been closed.
 import ui_main

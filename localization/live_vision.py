@@ -19,10 +19,10 @@ class CameraFrame:
 
 class LatestCamera:
     """Drain the camera continuously; inference never queues old frames."""
-    def __init__(self, index=0, width=1920, height=1080):
+    def __init__(self, index=0, width=1920, height=1080, *, stop_event=None):
         self.index, self.width, self.height = index, width, height
         self._lock = threading.Lock()
-        self._stop = threading.Event()
+        self._stop = stop_event if stop_event is not None else threading.Event()
         self._packet = None
         self.error = None
         self.actual_size = None
@@ -30,14 +30,20 @@ class LatestCamera:
         self.thread = threading.Thread(target=self._read, name="vision-camera", daemon=True)
 
     def start(self):
-        self.thread.start()
+        if not self._stop.is_set():
+            self.thread.start()
         return self
 
     def _read(self):
+        # A stop can arrive while the worker is waiting to run or the driver opens.
+        if self._stop.is_set():
+            return
         cap = None
         try:
             backend = cv2.CAP_DSHOW if __import__("os").name == "nt" else cv2.CAP_ANY
             cap = cv2.VideoCapture(self.index, backend)
+            if self._stop.is_set():
+                return
             if not cap.isOpened():
                 raise RuntimeError(f"Camera {self.index} cannot open")
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))

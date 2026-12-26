@@ -21,6 +21,96 @@ class Clock:
     def __call__(self):return self.value
 
 
+class TestVisionStartup(unittest.TestCase):
+    def test_cancel_during_camera_start_skips_vision(self):
+        from main import ChessRobotOrchestrator
+        camera, vision = Mock(), Mock(ready_event=threading.Event())
+        app = ChessRobotOrchestrator(camera=camera, vision=vision, headless=True)
+        camera.start.side_effect = app.stop_event.set
+        app.run()
+        vision.run.assert_not_called()
+        camera.close.assert_called_once()
+        self.assertIsNone(app.error)
+
+    def test_cancel_before_camera_worker_runs_never_opens_device(self):
+        from main import ChessRobotOrchestrator
+        app = ChessRobotOrchestrator(vision=Mock(ready_event=threading.Event()), headless=True)
+        self.addCleanup(app.shutdown)
+        # The UI may signal stop before it gets to closing the camera.
+        app.stop_event.set()
+        with patch('cv2.VideoCapture') as capture:
+            app.vs._read()
+        capture.assert_not_called()
+
+    def test_cancel_during_open_releases_handle_without_reading(self):
+        from main import ChessRobotOrchestrator
+        app = ChessRobotOrchestrator(vision=Mock(ready_event=threading.Event()), headless=True)
+        self.addCleanup(app.shutdown)
+        handle = Mock()
+        def opening(*args):
+            app.stop_event.set()
+            return handle
+        with patch('cv2.VideoCapture', side_effect=opening):
+            app.vs._read()
+        handle.set.assert_not_called()
+        handle.read.assert_not_called()
+        handle.release.assert_called_once()
+
+    def test_stop_and_ready_together_do_not_synchronize_game(self):
+        from main import ChessRobotOrchestrator
+        vision = Mock()
+        app = ChessRobotOrchestrator(camera=Mock(), vision=vision, arm=Mock(),
+                                     observation_only=False, headless=True)
+        def stop_and_signal_ready(timeout):
+            app.stop_event.set()
+            return True
+        vision.ready_event.wait.side_effect = stop_and_signal_ready
+        with patch.object(app, 'start_vision'):
+            app.run()
+        vision.session.synchronize_game.assert_not_called()
+        self.assertIsNone(app.error)
+
+    def test_startup_failure_preserves_diagnostic_and_cleanup_errors(self):
+        from main import ChessRobotOrchestrator
+        camera, arm, vision = Mock(), Mock(), Mock(ready_event=threading.Event())
+        vision.run.side_effect = RuntimeError('classifier failed')
+        arm.request_stop.side_effect = RuntimeError('stop failed')
+        camera.close.side_effect = RuntimeError('release failed')
+        app = ChessRobotOrchestrator(camera=camera, vision=vision, arm=arm, headless=True)
+        app.run()
+        self.assertIn('classifier failed', app.error)
+        self.assertIn('stop failed', app.error)
+        self.assertIn('release failed', app.error)
+        self.assertNotIn('timed out', app.error)
+
+    def test_camera_open_failure_reaches_orchestrator(self):
+        from main import ChessRobotOrchestrator
+        vision = ONNXVisionAdapter(Mock(), require_hand_check=False, headless=True)
+        app = ChessRobotOrchestrator(vision=vision, headless=True, camera_index=7)
+        with patch('cv2.VideoCapture') as capture:
+            capture.return_value.isOpened.return_value = False
+            app.run()
+        self.assertEqual(app.error, 'Camera 7 cannot open')
+        capture.return_value.release.assert_called_once()
+
+    def test_thread_launch_error_is_not_hidden_by_join(self):
+        from main import ChessRobotOrchestrator
+        app = ChessRobotOrchestrator(camera=Mock(), vision=Mock(), headless=True)
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('launch failed')):
+            app.run()
+        self.assertEqual(app.error, 'launch failed')
+        app.vs.close.assert_called_once()
+
+    def test_initialization_timeout_requires_expired_deadline(self):
+        from main import ChessRobotOrchestrator
+        app = ChessRobotOrchestrator(camera=Mock(), vision=Mock(ready_event=threading.Event()),
+                                     headless=True)
+        with patch.object(app, 'start_vision'), patch('main.time') as clock:
+            clock.monotonic.side_effect = [10., 190.]
+            app.run()
+        self.assertEqual(app.error, 'Vision initialization timed out')
+
+
 class TestCameraProgress(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()

@@ -114,23 +114,36 @@ class ChessRobotOrchestrator:
             self.vision=ONNXVisionAdapter(move_queue=self.move_queue,ready_event=self.vision_ready,
                 calibration=self.calibration,hand_model=hand_model,require_hand_check=True,headless=headless,allow_control=enable_hardware)
         legacy=bool(model_path and model_path.endswith('.pt'))
-        if legacy:
+        if camera is not None:
+            self.vs = camera
+        elif legacy:
             from localization.legacy_vision_adapter import VideoStream
-        self.vs=camera if camera is not None else (VideoStream(src=camera_index) if legacy else LatestCamera(camera_index,1920,1080))
+            self.vs = VideoStream(src=camera_index)
+        else:
+            self.vs = LatestCamera(camera_index, 1920, 1080, stop_event=self.stop_event)
         self.piece_count=32
 
     def _vision_thread_func(self):
-        try:self.vision.run(self.vs)
-        except Exception as exc:self.error=str(exc);print('Vision failed:',exc)
+        try:
+            if not self.stop_event.is_set():
+                self.vision.run(self.vs)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+            print('Vision failed:', self.error)
         finally:
             self.stop_event.set()
             if self.arm is not None:
                 try:self.arm.request_stop()
-                except Exception as exc:self.error='Vision stopped; robot stop request failed: '+str(exc)
+                except Exception as exc:
+                    self.error = (self.error + '; ' if self.error else '') + 'Robot stop request failed: ' + str(exc)
 
     def start_vision(self):
-        if self.vision_thread is not None:return
+        # Qt can request a stop after constructing the engine or during startup.
+        if self.vision_thread is not None or self.stop_event.is_set():
+            return
         self.vs.start()
+        if self.stop_event.is_set():
+            return
         self.vision_thread=threading.Thread(target=self._vision_thread_func,daemon=True,name='VisionThread')
         self.vision_thread.start()
 
@@ -340,9 +353,16 @@ class ChessRobotOrchestrator:
         try:
             self.start_vision()
             deadline=time.monotonic()+180
-            while not self.vision_ready.wait(.1):
-                if self.stop_event.is_set() or time.monotonic()>=deadline:
-                    self.error='Vision initialization failed or timed out';return
+            while not self.stop_event.is_set():
+                if self.vision_ready.wait(.1):
+                    break
+                if time.monotonic() >= deadline:
+                    if not self.stop_event.is_set() and not self.error:
+                        self.error = 'Vision initialization timed out'
+                    return
+            # A stop or worker failure takes precedence over a queued ready signal.
+            if self.stop_event.is_set():
+                return
             if self.observation_only:
                 print('VISION OBSERVATION ONLY: no robot actions. Q/Esc or UI stop to exit.')
                 while not self.stop_event.wait(.1):pass
@@ -358,7 +378,9 @@ class ChessRobotOrchestrator:
                     self._wait_for_human_move()
                 elif not self._robot_move():break
         except Exception as exc:
-            self.error=str(exc);self.stop_event.set();print('System stopped:',exc)
+            self.error = str(exc) or type(exc).__name__
+            self.stop_event.set()
+            print('System stopped:', self.error)
         finally:self.shutdown()
 
     def shutdown(self):
@@ -377,7 +399,8 @@ class ChessRobotOrchestrator:
             if hasattr(self.vs,'close'):self.vs.close()
             elif hasattr(self.vs,'stop'):self.vs.stop()
         except Exception as exc:cleanup.append('camera: '+str(exc))
-        if self.vision_thread is not None and self.vision_thread is not threading.current_thread():
+        if (self.vision_thread is not None and self.vision_thread.is_alive()
+                and self.vision_thread is not threading.current_thread()):
             self.vision_thread.join(timeout=2)
         if not self.headless:cv2.destroyAllWindows()
         if cleanup:self.error=(self.error+'; ' if self.error else '')+'; '.join(cleanup)
