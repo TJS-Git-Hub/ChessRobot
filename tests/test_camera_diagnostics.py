@@ -80,6 +80,67 @@ class CameraDiagnostics(unittest.TestCase):
         camera.close.assert_called_once()
         hands.close.assert_called_once()
 
+    def check_reset(self, during_stall=False, recover=False):
+        camera = Mock(error=None)
+        camera.start.return_value = camera
+        first = CameraFrame(1, 20., self.frame)
+        second = CameraFrame(2, 20., self.frame)
+        frames = [first, second, second] if recover else [first, first]
+        if during_stall:
+            frames.insert(1, first)
+        camera.read.side_effect = frames
+        hands = Mock(error=None)
+        hands.start.return_value = hands
+        hands.read.return_value = None
+        adapter = Mock(error=None)
+        adapter.gate.state = 'CONFIRMED_STABLE'
+        adapter.gate.reason = 'trusted'
+        adapter.last_published_packet = first
+        adapter.get_snapshot.side_effect = [dict(frame_id=1, stable=True, matrix=np.eye(3)), None]
+        adapter.process_packet.side_effect = [SimpleNamespace(event_id=1, move_str='old move'), None]
+        clock = Mock()
+        clock.monotonic.return_value = 20.
+        render = Mock(return_value=self.frame)
+        for name, value in dict(time=clock, LatestCamera=Mock(return_value=camera),
+                                LatestHands=Mock(return_value=hands), HandCheck=Mock(),
+                                ChessRecognizer=Mock(), ONNXVisionAdapter=Mock(return_value=adapter),
+                                load_font=Mock(), render=render).items():
+            self.stack.enter_context(patch.object(debug, name, value))
+        for name in ('imshow', 'destroyAllWindows'):
+            self.stack.enter_context(patch.object(cv2, name))
+        keys = ([-1] if during_stall else []) + [ord('r')] + ([-1] if recover else []) + [ord('q')]
+        self.stack.enter_context(patch.object(cv2, 'waitKey', side_effect=keys))
+
+        def reset():
+            adapter.gate.state = 'SETTLING'
+            adapter.gate.reason = 'Waiting'
+        adapter.reset_baseline.side_effect = reset
+        debug.save(self.directory, 'latest', self.frame, {}, self.frame, self.frame)
+        args = ['--camera', '0', '--hand-model', 'mock.task', '--output-dir', str(self.directory)]
+        self.assertEqual(debug.main(args), 0)
+        adapter.reset_baseline.assert_called_once()
+        info = json.loads((self.directory / 'latest.json').read_text(encoding='utf8'))
+        self.assertEqual(info['state'], 'SETTLING')
+        self.assertFalse(info['control_ready'])
+        self.assertIsNone(info['snapshot'])
+        if recover:
+            self.assertEqual(info['frame_id'], 2)
+            self.assertEqual(info['attachments']['raw'], 'latest_raw.png')
+            self.assertIsNone(info['attachments']['canonical'])
+            self.assertNotEqual(render.call_args.args[4], 'old move')
+        else:
+            self.assertIsNone(info['frame_id'])
+            self.assertFalse(any(info['attachments'].values()))
+
+    def test_reset_wins_over_periodic_save_and_immediate_exit(self):
+        self.check_reset()
+
+    def test_reset_during_duplicate_frame_retires_previous_snapshot(self):
+        self.check_reset(during_stall=True)
+
+    def test_reset_publishes_the_next_observation_immediately(self):
+        self.check_reset(recover=True)
+
     def test_duplicate_pumps_keyboard(self):
         self.stalled_camera(False)
 

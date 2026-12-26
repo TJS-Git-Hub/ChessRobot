@@ -90,6 +90,21 @@ def main(argv=None):
     camera=hands=video=None;fonts=None;anchors=PreviewAnchors();labels=PreviewLabels();show_offsets=True
     output.mkdir(parents=True,exist_ok=True)
     start=time.monotonic();last_save=-1.;frame_id=0;last_frame=-1;last_event=None
+    def reset_observation():
+        nonlocal last_event, last_save
+        adapter.reset_baseline()
+        anchors.clear()
+        labels.clear()
+        last_event = None
+        last_save = -1.  # Publish the next observation even within this second.
+        reason = 'Reconfirming committed board'
+        save(output, 'latest', None, dict(state='SETTLING', reason=reason,
+             source_kind='camera' if camera else 'video', frame_id=None,
+             control_ready=False, snapshot=None))
+        waiting = np.zeros((180, 640, 3), dtype=np.uint8)
+        cv2.putText(waiting, reason, (15,90), 0, .7, (0,200,200), 2)
+        cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT', waiting)
+
     if not args.headless:fonts=(load_font(22),load_font(17),load_font(14))
     try:
         if args.camera is not None:
@@ -126,8 +141,12 @@ def main(argv=None):
                             last_save = -1.
                         if error or elapsed > (2 if last_frame >= 0 else 10):
                             raise RuntimeError(error or 'Camera stream lost')
-                        if not args.headless and (cv2.waitKey(1) & 255) in (27, ord('q')):
-                            break
+                        if not args.headless:
+                            key = cv2.waitKey(1) & 255
+                            if key in (27, ord('q')):
+                                break
+                            if key == ord('r'):
+                                reset_observation()
                         time.sleep(.005)
                         continue
                     last_progress = now
@@ -147,6 +166,7 @@ def main(argv=None):
                     log.write(json.dumps(dict(kind='move_proposal',event_id=event.event_id,move=last_event),ensure_ascii=False)+'\n');log.flush()
                 snapshot=adapter.get_snapshot()
                 canonical=None;overlay=None
+                reset = False
                 if snapshot is not None:
                     snapshot['source_kind']='camera' if camera else 'video'
                     snapshot['control_ready']=False
@@ -160,12 +180,14 @@ def main(argv=None):
                     cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT',overlay)
                     key=cv2.waitKey(1)&255
                     if key in (27,ord('q')):break
-                    if key==ord('r'):adapter.reset_baseline();anchors.clear();labels.clear()
+                    if key == ord('r'):
+                        reset_observation()
+                        reset = True  # Never save pre-reset images or a stale snapshot below.
                     if key==ord('o'):show_offsets=not show_offsets
                     if key==ord('s'):
                         save(output,datetime.now().strftime('%Y%m%d_%H%M%S_%f'),packet.image,
                              dict(state=adapter.gate.state,reason=adapter.gate.reason,frame_id=packet.frame_id,snapshot=snapshot),canonical,overlay)
-                if time.monotonic()-last_save>=1:
+                if not reset and time.monotonic()-last_save>=1:
                     save(output,'latest',packet.image,dict(state=adapter.gate.state,reason=adapter.gate.reason,
                          source_kind='camera' if camera else 'video',frame_id=packet.frame_id,control_ready=False,snapshot=snapshot),canonical,overlay)
                     last_save=time.monotonic()
