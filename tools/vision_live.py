@@ -45,6 +45,36 @@ def publish_snapshot(pending, destination):
         return False
 
 
+def publish_monitor(directory, status, display, raw):
+    """Publish each diagnostic file atomically. A busy viewer may hold a file open."""
+    temporary = directory / "status.pending"
+    temporary.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+    busy = int(not publish_snapshot(temporary, directory / "status.json"))
+    for name, pixels in (("monitor_latest", display), ("monitor_raw_latest", raw)):
+        pending = directory / f"{name}.pending.jpg"
+        if not cv2.imwrite(str(pending), pixels):
+            raise RuntimeError(f"Cannot encode diagnostic image: {pending}")
+        busy += int(not publish_snapshot(pending, directory / f"{name}.jpg"))
+    return busy
+
+
+def retire_monitor(directory, busy_count, stopped=False):
+    """Revoke the last result even when no further frame or timer tick arrives."""
+    text = "Observation stopped" if stopped else "Waiting for a new observation"
+    blank = np.zeros((180, 640, 3), dtype=np.uint8)
+    cv2.putText(blank, text, (15, 90), 0, .7, (200, 200, 200), 2)
+    status = dict(state="STOPPED" if stopped else "SETTLING", reason=text,
+                  active=False, scene_stable=False, frame_id=None, hands=None,
+                  hands_total=None, hand_frame_id=None, hand_result_age_ms=None,
+                  hand_inference_ms=None, hand_latency_p95_ms=None, event=text,
+                  motion_metrics={}, appearance_check=None, appearance_publish_count=0,
+                  pending_neural_conflict=None, actual_resolution=None, capture_fps=0, preview_fps=0,
+                  result=None, display_result=None, latest_candidate=None,
+                  appearance_reference_frame=None, preview={}, updated_at=time.time(),
+                  snapshot_busy_count=busy_count)
+    return publish_monitor(directory, status, blank, blank)
+
+
 def infer(recognizer, packet, measure_offsets=False, view_transform=None, geometry=None, epoch=None,
           allow_recovery=True, verified_geometry=None):
     start = time.monotonic()
@@ -325,7 +355,8 @@ def sidebar_cell(text, color, font, pending=False):
 
 
 def render(frame, gate, camera, fonts, event, show_offsets, hand_count,
-           view_transform=None, anchors=None, show_coordinates=True, labels=None, diagnostics=None):
+           view_transform=None, anchors=None, show_coordinates=True, labels=None, diagnostics=None,
+           *, unified=False):
     scale = min(1.0, 1280/frame.shape[1], 720/frame.shape[0])
     view_w, view_h = round(frame.shape[1]*scale), round(frame.shape[0]*scale)
     header, footer, panel_w = 60, 34, 332
@@ -449,8 +480,9 @@ def render(frame, gate, camera, fonts, event, show_offsets, hand_count,
             text = visible["rejection"]
             lines += [text[i:i+18] for i in range(0, len(text), 18)]
         lines += [f"显示待复核 {len(held)} 格", "坐标引线 → 对应棋子外圈", "灰字●：上次棋名，待复核",
-                  "L：隐藏 / 显示原图小坐标",
-                  "F：全屏   S：保存原图和结果"]
+                  "O：显示圆心测量   S：保存"]
+        if not unified:
+            lines.append("L：小坐标   F：全屏")
         if show_offsets:
             offsets=visible.get('piece_offsets',{})
             lines=lines[:5]+[f"圆心有效 {sum(bool(v.get('valid')) for v in offsets.values())}/{len(offsets)}",
@@ -474,8 +506,9 @@ def render(frame, gate, camera, fonts, event, show_offsets, hand_count,
     draw_text((12, 33), f"采集 {size[0]}×{size[1]} {camera.capture_fps:.1f}fps"
               f" | 预览 {getattr(camera, 'preview_fps', 0):.1f}fps | {ms}"
               f" | 观测年龄 {age} | 手 {hand_count}", font=fonts[2], fill="#d5dce5")
+    shortcuts = ("R复核已提交局面" if unified else "R重建观察  L小坐标  F全屏")
     draw_text((12, height-footer+5),
-              f"Q退出  R重建观察  L小坐标  F全屏  S保存  | {event or '仅视觉观察，未连接机械臂'}",
+              f"Q/Esc退出  {shortcuts}  O圆心  S保存  | {event or '仅视觉观察，未连接机械臂'}",
               font=fonts[2], fill="#d5dce5")
     return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
@@ -510,6 +543,7 @@ def main():
     camera = None
     pool = None
     hand_worker = None
+    monitor_started = False
     try:
         recognizer = ChessRecognizer()   # One canonical profile, no model selector.
         if recognizer.pose_session is None or recognizer.classifier_session is None:
@@ -537,6 +571,7 @@ def main():
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW, 1600, 850)
         last_gate_frame = -1
+        board_polygon = None
         last_infer_at = -1.0
         last_status_at = -1.0
         snapshot_busy_count = 0
@@ -557,12 +592,12 @@ def main():
                 log.write(json.dumps({"time": datetime.now().isoformat(), "kind": kind, **data},
                                      ensure_ascii=False)+"\n")
                 log.flush()
+            monitor_started = True
             emit("start", camera=args.camera, requested=[args.width, args.height],
                  classifier=recognizer.classifier_model_path, pose=recognizer.pose_model_path,
                  hand_model=str(args.hand_model.resolve()), robot_connected=False,
                  opencv_threads=cv2.getNumThreads())
             while not args.max_seconds or time.monotonic()-start < args.max_seconds:
-                now = time.monotonic()
                 packet = camera.read()
                 if packet is not None:
                     from localization.live_vision import CameraFrame
@@ -580,6 +615,7 @@ def main():
                         last_hand_frame = hand_record.frame_id
                 else:
                     hand_count, hand_confirmed_at = 0, -1.0
+                now = time.monotonic()
                 if packet is None:
                     gate.invalidate(camera.error or "等待相机新帧")
                     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -587,19 +623,25 @@ def main():
                         raise RuntimeError(camera.error)
                 else:
                     frame = packet.image
-                    if packet.frame_id != last_gate_frame:
-                        new_camera_frame = True
+                    new_camera_frame = packet.frame_id > last_gate_frame
+                    reason = ""
+                    if new_camera_frame:
                         board_polygon = tracker.board_polygon(motion.transform) if tracker.ready(gate.epoch) else None
                         reason = motion.update(frame, now, board_polygon)
-                        hand_count = board_hand_count(hand_record,board_polygon,frame.shape)
-                        if hand_count:
-                            reason = "检测到棋盘内手部，停止识别输出"
-                        elif now-hand_confirmed_at > 0.50:
-                            reason = "等待新的手部遮挡检查"
+                    # A hand check can finish while the camera still returns the same frame.
+                    # Revoke stale evidence without adding another vote or motion sample.
+                    hand_count = board_hand_count(hand_record, board_polygon, frame.shape)
+                    if not 0 <= now - packet.captured_at <= .60:
+                        reason = "相机画面过期"
+                    elif hand_count:
+                        reason = "检测到棋盘内手部，停止识别输出"
+                    elif hand_record is None or not 0 <= now - hand_confirmed_at <= .50:
+                        reason = "等待新的手部遮挡检查"
+                    if new_camera_frame:
                         gate.observe(packet, time.monotonic(), reason)
                         last_gate_frame = packet.frame_id
-                    elif now-packet.captured_at > 0.60:
-                        gate.invalidate("相机画面过期")
+                    elif reason and gate.reason != reason:
+                        gate.invalidate(reason)
                 now = time.monotonic()
                 if tracker.epoch is not None and tracker.epoch != gate.epoch:
                     tracker.clear()
@@ -667,7 +709,8 @@ def main():
                     future = token = None
                     inference_packet = None
                 interval = 1.0 if tracker.ready(gate.epoch) else .20
-                if packet is not None and future is None and gate.can_infer(now) and now-last_infer_at >= interval:
+                if (new_camera_frame and future is None and gate.can_infer(now)
+                        and now-last_infer_at >= interval):
                     token = (gate.epoch, packet.frame_id)
                     inference_packet = packet
                     inference_timed_out = False
@@ -700,7 +743,9 @@ def main():
                             camera.preview_fps = ((len(display_times)-1) /
                                                   (display_times[-1]-display_times[0]))
                     last_display_frame, last_display_state = current_id, current_state
-                if now-last_status_at >= 0.5:
+                revoked = gate.state == "OCCLUDED_OR_MOVING" and (
+                    last_logged_state is None or last_logged_state[0] != gate.state)
+                if revoked or now-last_status_at >= 0.5:
                     status = {"state": gate.state, "reason": gate.reason, "active": gate.output is not None,
                               "frame_id": packet.frame_id if packet else None,
                               "actual_resolution": camera.actual_size, "capture_fps": camera.capture_fps,
@@ -724,17 +769,7 @@ def main():
                                                       if hand_latencies else None)
                     status["preview"] = preview_state
                     status["snapshot_busy_count"] = snapshot_busy_count
-                    # Temporary file + replace prevents readers seeing half a JSON.
-                    temporary = args.output_dir/"status.pending"
-                    temporary.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
-                    if not publish_snapshot(temporary, args.output_dir/"status.json"):
-                        snapshot_busy_count += 1
-                    for name, pixels in (("monitor_latest", display), ("monitor_raw_latest", frame)):
-                        pending_image = args.output_dir/f"{name}.pending.jpg"
-                        if not cv2.imwrite(str(pending_image), pixels):
-                            raise RuntimeError(f"Cannot encode diagnostic image: {pending_image}")
-                        if not publish_snapshot(pending_image, args.output_dir/f"{name}.jpg"):
-                            snapshot_busy_count += 1
+                    snapshot_busy_count += publish_monitor(args.output_dir, status, display, frame)
                     last_status_at = now
                 state_key = (gate.state, gate.reason)
                 if state_key != last_logged_state:
@@ -753,8 +788,13 @@ def main():
                     preview_labels.clear()
                     previous_grid = None
                     event = "观察基准已重置"
+                    preview_state.clear()
+                    snapshot_busy_count += retire_monitor(args.output_dir, snapshot_busy_count)
+                    last_status_at = -1.
+                    display = None
                 if key == ord("o"):
                     show_offsets = not show_offsets
+                    last_display_state = None
                 if key == ord("l"):
                     show_coordinates = not show_coordinates
                     last_display_state = None
@@ -776,15 +816,28 @@ def main():
                     emit("saved", prefix=stamp)
             emit("stop")
     finally:
-        if hand_worker is not None:
-            hand_worker.close()
-        else:
-            hands.close()
-        if camera is not None:
-            camera.close()
-        if pool is not None:
-            pool.shutdown(wait=True, cancel_futures=True)
-        cv2.destroyAllWindows()
+        try:
+            if monitor_started:
+                # On Windows a viewer can hold a transient lock across the last tick.
+                for delay in (0, .025, .05):
+                    if delay:
+                        time.sleep(delay)
+                    busy = retire_monitor(args.output_dir, snapshot_busy_count, stopped=True)
+                    if not busy:
+                        break
+                    snapshot_busy_count += busy
+                if busy:
+                    print("Monitor files still busy at exit", file=sys.stderr)
+        finally:
+            if hand_worker is not None:
+                hand_worker.close()
+            else:
+                hands.close()
+            if camera is not None:
+                camera.close()
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

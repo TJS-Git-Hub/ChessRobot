@@ -99,7 +99,9 @@ python -B tools/vision_live.py --camera 2 --width 1920 --height 1080 --hand-mode
 python -B tools/vision_debug.py --camera 2 --hand-model $visionHandModel --output-dir (Join-Path $visionRun 'adapter')
 ```
 
-该入口没有机器人；`R` 会立即将 `latest.json` 写为等待重新确认的状态，清除当前快照、图片引用和预览中的候选提示，保留已提交的基准，不会把任意新布局直接当作合法走棋。人为重新布阵后，退出重启这个诊断进程以建立新的独立观察局面。多处同时变化会明确进入冲突，不猜测某一步。
+该入口不连接机械臂。`O` 切换圆心视图，`S` 保存，`Q/Esc` 退出。`L` 和 `F` 仅适用于上面的高清预览。`R` 会立即将 `latest.json` 写为等待重新确认的状态，清除当前快照、图片引用和预览中的候选提示，保留已提交的基准，不会把任意新布局直接当作合法走棋。人为重新布阵后，退出重启这个诊断进程以建立新的独立观察局面。多处同时变化会明确进入冲突，不猜测某一步。
+
+两种相机诊断入口都在重复帧上复查迟到的手部结果，不增加确认票数。高清预览按 `R` 会撤销旧结果，退出时写入 `STOPPED`。
 
 查看 `events.jsonl`、`status.json` 和 `monitor_latest.jpg`（高清预览）；统一诊断入口以 `latest.json` 的 `attachments` 列出有效图片，缺失项为 `null`。原图和预览对应顶层 `frame_id`，校正图对应可信快照的 `snapshot.frame_id`。走棋候选写入 `events.jsonl`。独立观察窗口显示的是候选，不会提交游戏或触发动作。
 

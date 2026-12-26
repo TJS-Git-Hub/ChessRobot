@@ -13,8 +13,11 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from localization.live_vision import CameraFrame
-from tools import vision_debug as debug
+from localization.live_vision import CameraFrame, HandObservation, LiveGate
+from localization.onnx_vision_adapter import ONNXVisionAdapter
+from localization.vision_contract import board_to_grid
+from game.board import ChessBoard
+from tools import vision_debug as debug, vision_live as live
 
 
 class CameraDiagnostics(unittest.TestCase):
@@ -76,9 +79,145 @@ class CameraDiagnostics(unittest.TestCase):
         else:
             self.assertEqual(debug.main(args), 0)
             self.assertEqual(keys.call_count, 2)
-        self.assertEqual(sum(c.args[0] is not None for c in adapter.process_packet.call_args_list), 1)
+        # A duplicate is still passed to the hand guard. Only fresh frames may vote.
+        self.assertGreater(hands.read.call_count, 1)
+        self.assertEqual(adapter.get_snapshot.call_count, 1)
+        self.assertTrue(all(c.args[0] is packet or c.args[0] is None
+                            for c in adapter.process_packet.call_args_list))
         camera.close.assert_called_once()
         hands.close.assert_called_once()
+
+    def test_unified_retires_late_hand_result_before_camera_timeout(self):
+        packet = CameraFrame(1, 20., self.frame)
+        camera, hands = Mock(error=None), Mock(error=None)
+        camera.start.return_value, hands.start.return_value = camera, hands
+        camera.read.return_value = packet
+        hands.read.side_effect = [HandObservation(0, 19.98, 20., 0, 20),
+                                  HandObservation(1, 20., 20.09, 1, 90)]
+        clock = Mock()
+        clock.monotonic.return_value = 20.
+        adapter = ONNXVisionAdapter(recognizer=Mock(), clock=clock.monotonic,
+                                    headless=True, require_hand_check=True)
+        self.addCleanup(adapter.close)
+        adapter.motion.update = Mock(return_value='')
+        original = adapter.process_packet
+
+        def process(frame, **kwargs):
+            original(frame, **kwargs)
+            if adapter.session.last_frame_id < 1:
+                # Seed a valid observation without starting the neural worker.
+                adapter.session.publish(dict(frame_id=1, captured_at=20., matrix=np.eye(3).tolist(),
+                    grid_chars=board_to_grid(ChessBoard().snapshot()),
+                    conf_grid=np.ones((10, 9)).tolist()), {}, 0)
+                adapter.last_published_packet = packet
+        adapter.process_packet = process
+        render = Mock(return_value=self.frame)
+        for name, value in dict(time=clock, LatestCamera=Mock(return_value=camera),
+                                LatestHands=Mock(return_value=hands), HandCheck=Mock(),
+                                ChessRecognizer=Mock(), ONNXVisionAdapter=Mock(return_value=adapter),
+                                load_font=Mock(), render=render).items():
+            self.stack.enter_context(patch.object(debug, name, value))
+        for name in ('imshow', 'destroyAllWindows'):
+            self.stack.enter_context(patch.object(cv2, name))
+
+        def poll(_):
+            if clock.monotonic.return_value == 20.:
+                clock.monotonic.return_value = 20.09
+                return -1
+            info = json.loads((self.directory / 'latest.json').read_text(encoding='utf8'))
+            self.assertIsNone(info['snapshot'])
+            self.assertFalse(any(info['attachments'].values()))
+            self.assertIn('Hand', info['reason'])
+            return ord('q')
+
+        self.stack.enter_context(patch.object(cv2, 'waitKey', poll))
+        with patch.object(debug, 'save', wraps=debug.save) as save:
+            debug.main(['--camera', '0', '--hand-model', 'mock.task', '--output-dir', str(self.directory)])
+            self.assertTrue(save.call_args_list[0].args[3]['snapshot']['stable'])
+        self.assertTrue(render.call_args.kwargs['unified'])
+        adapter.motion.update.assert_called_once()
+        self.assertEqual(hands.read.call_count, 2)
+
+    def run_hd(self, keys, observations, times):
+        clock = Mock()
+        clock.monotonic.return_value = 20.
+        clock.time.side_effect = clock.monotonic
+        camera, hands = Mock(error=None, actual_size=(64,48), capture_fps=30., preview_fps=0.), Mock(error=None)
+        camera.start.return_value, hands.start.return_value = camera, hands
+        camera.read.return_value = CameraFrame(1, 20., self.frame)
+        hands.read.side_effect = observations
+        motion = SimpleNamespace(transform=np.eye(3), metrics={}, update=Mock(return_value=""))
+        gate = LiveGate()
+        gate.quiet_since = 19.9
+        gate.state, gate.reason = "CONFIRMED_STABLE", "trusted"
+        gate.output = gate.display_output = dict(frame_id=0, captured_at=19.99)
+        recognizer = Mock(classifier_model_path="mock", pose_model_path="mock")
+        for name, value in dict(time=clock, LatestCamera=Mock(return_value=camera),
+                                LatestHands=Mock(return_value=hands), HandCheck=Mock(),
+                                ChessRecognizer=Mock(return_value=recognizer), LiveGate=Mock(return_value=gate),
+                                MotionCheck=Mock(return_value=motion), load_font=Mock(),
+                                render=Mock(return_value=self.frame)).items():
+            self.stack.enter_context(patch.object(live, name, value))
+        for name in ('namedWindow', 'resizeWindow', 'imshow', 'destroyAllWindows'):
+            self.stack.enter_context(patch.object(cv2, name))
+        self.stack.enter_context(patch.object(cv2, 'getWindowProperty', return_value=1))
+        self.stack.enter_context(patch.object(sys, 'argv', ['live', '--hand-model', 'mock.task',
+                                                          '--output-dir', str(self.directory)]))
+        path = self.directory / 'status.json'
+        history = []
+
+        def poll(_):
+            history.append(json.loads(path.read_text(encoding='utf8')))
+            clock.monotonic.return_value = times[len(history)-1]
+            return keys[len(history)-1]
+
+        self.stack.enter_context(patch.object(cv2, 'waitKey', poll))
+        with patch.object(live, 'infer', side_effect=AssertionError('Repeated frame inferred')) as infer:
+            live.main()
+            infer.assert_not_called()
+        motion.update.assert_called_once()
+        self.assertTrue(history[0]['active'])
+        final = json.loads(path.read_text(encoding='utf8'))
+        self.assertEqual(final['state'], 'STOPPED')
+        self.assertFalse(final['active'])
+        self.assertIsNone(final['result'])
+        return history
+
+    def test_hd_late_hand_revokes_result_without_new_vote(self):
+        clear = HandObservation(0, 19.98, 20., 0, 20)
+        states = self.run_hd([-1, -1, ord('q')], [clear, clear, HandObservation(1, 20., 20.09, 1, 90)],
+                             [20.05, 20.09, 20.10])
+        self.assertTrue(states[1]['active'])
+        self.assertEqual(states[2]['hands'], 1)
+        self.assertFalse(states[2]['active'])
+        self.assertIsNone(states[2]['display_result'])
+
+    def test_hd_expired_hand_check_revokes_output_before_camera_expires(self):
+        old = HandObservation(0, 19.55, 19.60, 0, 50)
+        states = self.run_hd([-1, ord('q')], [old, old], [20.09, 20.10])
+        self.assertFalse(states[1]['active'])
+        self.assertIn("手部", states[1]['reason'])
+
+    def test_hd_retries_busy_status_on_exit(self):
+        clear = HandObservation(0, 19.98, 20., 0, 20)
+        attempts = []
+        publish = live.publish_snapshot
+
+        def busy_once(pending, target):
+            if target.name == 'status.json':
+                attempts.append(json.loads(pending.read_text(encoding='utf8'))['state'])
+                if attempts.count('STOPPED') == 1:
+                    return False
+            return publish(pending, target)
+        with patch.object(live, 'publish_snapshot', busy_once):
+            self.run_hd([ord('q')], [clear], [20.01])
+        self.assertEqual(attempts.count('STOPPED'), 2)
+
+    def test_hd_reset_is_visible_before_exit_and_before_next_tick(self):
+        clear = HandObservation(0, 19.98, 20., 0, 20)
+        states = self.run_hd([ord('r'), ord('q')], [clear, clear], [20.09, 20.10])
+        self.assertFalse(states[1]['active'])
+        self.assertIsNone(states[1]['result'])
 
     def check_reset(self, during_stall=False, recover=False):
         camera = Mock(error=None)
@@ -97,7 +236,7 @@ class CameraDiagnostics(unittest.TestCase):
         adapter.gate.reason = 'trusted'
         adapter.last_published_packet = first
         adapter.get_snapshot.side_effect = [dict(frame_id=1, stable=True, matrix=np.eye(3)), None]
-        adapter.process_packet.side_effect = [SimpleNamespace(event_id=1, move_str='old move'), None]
+        adapter.process_packet.side_effect = [SimpleNamespace(event_id=1, move_str='old move'), None, None]
         clock = Mock()
         clock.monotonic.return_value = 20.
         render = Mock(return_value=self.frame)

@@ -90,20 +90,23 @@ def main(argv=None):
     camera=hands=video=None;fonts=None;anchors=PreviewAnchors();labels=PreviewLabels();show_offsets=True
     output.mkdir(parents=True,exist_ok=True)
     start=time.monotonic();last_save=-1.;frame_id=0;last_frame=-1;last_event=None
-    def reset_observation():
+    def retire_observation(state, reason):
         nonlocal last_event, last_save
-        adapter.reset_baseline()
         anchors.clear()
         labels.clear()
         last_event = None
         last_save = -1.  # Publish the next observation even within this second.
-        reason = 'Reconfirming committed board'
-        save(output, 'latest', None, dict(state='SETTLING', reason=reason,
+        save(output, 'latest', None, dict(state=state, reason=reason,
              source_kind='camera' if camera else 'video', frame_id=None,
              control_ready=False, snapshot=None))
-        waiting = np.zeros((180, 640, 3), dtype=np.uint8)
-        cv2.putText(waiting, reason, (15,90), 0, .7, (0,200,200), 2)
-        cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT', waiting)
+        if not args.headless:
+            waiting = np.zeros((180, 640, 3), dtype=np.uint8)
+            cv2.putText(waiting, reason, (15,90), 0, .7, (0,200,200), 2)
+            cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT', waiting)
+
+    def reset_observation():
+        adapter.reset_baseline()
+        retire_observation('SETTLING', 'Reconfirming committed board')
 
     if not args.headless:fonts=(load_font(22),load_font(17),load_font(14))
     try:
@@ -125,20 +128,18 @@ def main(argv=None):
                              and 0 <= now - packet.captured_at <= .60)
                     if not fresh:
                         elapsed = now - last_progress
-                        if not stalled and (error or elapsed > .60):
+                        expired = packet is not None and not 0 <= now - packet.captured_at <= .60
+                        if not stalled and (error or expired or elapsed > .60):
                             adapter.process_packet(None)
-                            anchors.clear()
-                            labels.clear()
-                            last_event = None
-                            reason = error or 'Waiting for camera frame'
-                            save(output, 'latest', None, dict(state=adapter.gate.state, reason=reason,
-                                 source_kind='camera', frame_id=None, control_ready=False, snapshot=None))
-                            if not args.headless:
-                                warning = np.zeros((180, 640, 3), dtype=np.uint8)
-                                cv2.putText(warning, reason, (15,90), 0, .7, (0,200,200), 2)
-                                cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT', warning)
+                            retire_observation(adapter.gate.state, error or 'Waiting for camera frame')
                             stalled = True
-                            last_save = -1.
+                        elif not stalled and packet is not None and packet.frame_id == last_frame:
+                            # The adapter rechecks late hand evidence on duplicates without voting.
+                            previous_state = adapter.gate.state
+                            adapter.process_packet(packet, hand_record=hands.read())
+                            if adapter.gate.state == 'OCCLUDED_OR_MOVING' and previous_state != adapter.gate.state:
+                                retire_observation(adapter.gate.state, adapter.gate.reason)
+                                stalled = True
                         if error or elapsed > (2 if last_frame >= 0 else 10):
                             raise RuntimeError(error or 'Camera stream lost')
                         if not args.headless:
@@ -147,6 +148,7 @@ def main(argv=None):
                                 break
                             if key == ord('r'):
                                 reset_observation()
+                                stalled = True
                         time.sleep(.005)
                         continue
                     last_progress = now
@@ -159,7 +161,11 @@ def main(argv=None):
                     view=SimpleNamespace(actual_size=(raw.shape[1],raw.shape[0]),capture_fps=video.get(cv2.CAP_PROP_FPS),preview_fps=0)
                 last_frame=packet.frame_id
                 hand_record = hands.read() if hands else None
+                previous_state = adapter.gate.state
                 event=adapter.process_packet(packet,hand_record=hand_record)
+                if camera and adapter.gate.state == 'OCCLUDED_OR_MOVING' and previous_state != adapter.gate.state:
+                    # A fresh frame can also revoke the previous snapshot between periodic saves.
+                    retire_observation(adapter.gate.state, adapter.gate.reason)
                 if adapter.error:raise RuntimeError(adapter.error)
                 if event is not None:
                     last_event=event.move_str
@@ -176,12 +182,13 @@ def main(argv=None):
                 if not args.headless:
                     frame=adapter.image_geometry.apply(packet.image)
                     overlay=render(frame,adapter.gate,view,fonts,last_event or '仅视觉观察，无动作',show_offsets,
-                        hand_record.count if hand_record else 0,adapter.motion.transform,anchors,True,labels,{})
+                        hand_record.count if hand_record else 0,adapter.motion.transform,anchors,True,labels,{},unified=True)
                     cv2.imshow('ChessRobot Visual Diagnostics - NO ROBOT',overlay)
                     key=cv2.waitKey(1)&255
                     if key in (27,ord('q')):break
                     if key == ord('r'):
                         reset_observation()
+                        stalled = True
                         reset = True  # Never save pre-reset images or a stale snapshot below.
                     if key==ord('o'):show_offsets=not show_offsets
                     if key==ord('s'):

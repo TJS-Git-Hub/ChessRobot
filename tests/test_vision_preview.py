@@ -154,6 +154,29 @@ class TestPreviewMemory(unittest.TestCase):
         shown, held = labels.update(observation(3, "c"), 1, confirmed=False)
         self.assertNotIn("a7", shown)
 
+    def test_preview_shortcuts_match_each_entry_point(self):
+        from PIL import ImageFont
+        from localization.live_vision import LiveGate
+        from types import SimpleNamespace
+        import time
+        gate = LiveGate()
+        gate.display_output = dict(observation(1), matrix=np.eye(3).tolist(),
+                                   captured_at=time.monotonic(), inference_ms=0)
+        camera = SimpleNamespace(actual_size=(1280,720), capture_fps=20)
+        fonts = (ImageFont.load_default(),) * 3
+        for unified in (True, False):
+            with self.subTest(unified=unified), patch("tools.vision_live.text_sprite") as text:
+                from PIL import Image
+                text.return_value = Image.new("RGBA", (1,1))
+                render(np.zeros((720,1280,3),np.uint8), gate, camera, fonts, "", False, 0,
+                       show_coordinates=False, unified=unified)
+                shown = " ".join(call.args[0] for call in text.call_args_list)
+                self.assertIn("O圆心", shown)
+                self.assertIn("S保存", shown)
+                self.assertEqual("全屏" in shown, not unified)
+                self.assertEqual("小坐标" in shown, not unified)
+                self.assertEqual("复核已提交局面" in shown, unified)
+
     def test_rendering_fresh_candidate_cannot_publish_old_display_identity(self):
         from PIL import ImageFont
         from localization.live_vision import LiveGate
