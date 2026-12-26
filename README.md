@@ -118,6 +118,8 @@ The simulation uses a fake camera, recognizer and arm.
 python -B main.py --mode simulate
 ```
 
+Standard games start with Red. Both the CLI and GUI require `--initialize-from-vision` with `--turn black`. Space requests a board check only with the legacy vision adapter.
+
 The Gen4 monitor keeps processing Q and Esc while the camera stalls. After the first valid frame, observation stops if no fresh frame arrives for more than 2 seconds. For live observation, model files and calibration requirements, see the [Gen4 runbook (Chinese)](docs/vision-readiness.zh-CN.md). The [course-prototype guide](docs/setup.en.md) describes the earlier setup.
 
 ## Further development and documentation

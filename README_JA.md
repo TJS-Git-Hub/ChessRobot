@@ -118,6 +118,8 @@ python -m pip install -r requirements.txt
 python -B main.py --mode simulate
 ```
 
+通常の初期配置では紅が先手です。CLI と GUI のどちらでも、`--turn black` には `--initialize-from-vision` の指定が必要です。スペースキーによる盤面確認は旧版の視覚アダプターでのみ有効です。
+
 第4世代のモニターでは、映像が止まっても Q または Esc で終了できます。最初の有効なフレームを受信した後、2 秒を超えて新しい有効なフレームが届かない場合は観測を停止します。実カメラでの観測、モデルの準備、校正条件は[第4世代の手順書（中国語）](docs/vision-readiness.zh-CN.md)を参照してください。[授業用試作機の操作ガイド](docs/setup.ja.md)には従来の構成を記録しています。
 
 ## 今後の開発とドキュメント

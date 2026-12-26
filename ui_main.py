@@ -271,14 +271,14 @@ class ChessRobotUI(QMainWindow):
                     label.setStyleSheet("background: #d2b48c; border: 1px solid #8b4513; color: #8b4513;")
 
     # ============================================================
-    # 5. 全局按键监听 (解决空格无效问题)
+    # 5. 仅向支持手动操作的旧版视觉适配器转发快捷键
     # ============================================================
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Space:
-            if hasattr(self, 'orchestrator'):
-                print("🚀 [UI快捷键] 收到空格信号 -> 触发视觉检测")
-                if hasattr(self.orchestrator.vision,'force_detect_move'):
-                    self.orchestrator.vision.force_detect_move = True
+            vision = getattr(getattr(self, 'orchestrator', None), 'vision', None)
+            if hasattr(vision, 'force_detect_move'):
+                vision.force_detect_move = True
+                print("[UI快捷键] 已请求旧版视觉检测")
         elif event.key() == Qt.Key_1:
              if hasattr(self, 'orchestrator') and hasattr(self.orchestrator.vision,'set_black_view'): self.orchestrator.vision.set_black_view(1)
         elif event.key() == Qt.Key_2:
@@ -297,6 +297,8 @@ if __name__ == "__main__":
     parser.add_argument('--initialize-from-vision',action='store_true')
     parser.add_argument('--turn',choices=['red','black'],default='red')
     args=parser.parse_args()
+    if args.turn == 'black' and not args.initialize_from_vision:
+        parser.error('--turn black requires --initialize-from-vision')
     if not args.legacy_pt and not args.hand_model:parser.error('--hand-model is required')
     cal=VisionCalibration.load(args.calibration) if args.calibration else VisionCalibration.from_config()
     model=os.path.join(os.path.dirname(__file__),'recognition','models','best.pt') if args.legacy_pt else None

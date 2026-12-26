@@ -57,6 +57,21 @@ class TestUnknownContracts(unittest.TestCase):
 
 
 class TestEntrypointIsolation(unittest.TestCase):
+    def test_black_turn_requires_vision_initialization_in_both_entrypoints(self):
+        for entry in ('main.py', 'ui_main.py'):
+            for initialize in (False, True):
+                with self.subTest(entry=entry, initialize=initialize):
+                    cmd = [sys.executable, '-B', entry, '--turn', 'black']
+                    if initialize:
+                        cmd.append('--initialize-from-vision')
+                    # Both cases must stop before opening a camera or Qt window.
+                    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), timeout=20)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    expected = '--hand-model is required' if initialize else '--turn black requires --initialize-from-vision'
+                    self.assertIn(expected, result.stderr)
+
+
     def test_hardware_gui_bootstrap_loads_inference_before_qt_without_devices(self):
         code="""
 import sys,cv2
@@ -107,7 +122,17 @@ import threading
 window.orchestrator=types.SimpleNamespace(vision=vision,arm=None,vs=source,stop_event=threading.Event())
 window.on_video_clicked(10,20)
 window.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_1,Qt.NoModifier))
-window.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Space,Qt.NoModifier))
+from unittest.mock import patch
+space=QKeyEvent(QEvent.KeyPress,Qt.Key_Space,Qt.NoModifier)
+with patch('builtins.print') as log:
+ window.keyPressEvent(space)
+ log.assert_not_called()
+ assert not hasattr(vision, 'force_detect_move')
+ vision.force_detect_move=False
+ window.keyPressEvent(space)
+ assert vision.force_detect_move
+ log.assert_called_once()
+ del vision.force_detect_move
 window.close()
 assert vision.stopped
 assert window.engine_thread.ident is None
