@@ -1,10 +1,12 @@
-train: C:/Users/Liu/PycharmProjects/PythonProject2/recognition/data/train/images
-val: C:/Users/Liu/PycharmProjects/PythonProject2/recognition/data/valid/images
-test: C:/Users/Liu/PycharmProjects/PythonProject2/recognition/data/test/images
+# Single-class piece localization. Supply the original images and labels locally.
+train: train/images
+val: valid/images
+test: test/images
 
-nc: 14
-names: ['b_che', 'b_jiang', 'b_ma', 'b_pao', 'b_shi', 'b_xiang', 'b_zu', 'r_bing', 'r_che', 'r_ma', 'r_pao', 'r_shi', 'r_shuai', 'r_xiang']
+nc: 1
+names: [piece]
 
+# Export provenance before the labels were collapsed to class 0.
 roboflow:
   workspace: myrobot-wuh2o
   project: chess-robot-pose

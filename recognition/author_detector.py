@@ -1,3 +1,5 @@
+# Historical reference only. Its original sibling modules are not bundled.
+# The maintained entry point is recognition.onnx_pipeline.ChessRecognizer.
 
 import time
 import numpy as np

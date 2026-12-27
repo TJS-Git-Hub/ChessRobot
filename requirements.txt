@@ -1,6 +1,7 @@
 # === 深度学习 ===
 torch>=2.0.0
 ultralytics>=8.0.0
+PyYAML>=6.0
 onnxruntime>=1.15.0
 
 

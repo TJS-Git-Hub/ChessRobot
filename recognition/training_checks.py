@@ -51,9 +51,13 @@ def load_materials(backgrounds, cutouts, classes):
     classes = tuple(classes)
     boards = [read_image(f, (450, 400, 3)) for f in sorted(Path(backgrounds).iterdir())
               if f.suffix.lower() in {".jpg", ".jpeg", ".png"}]
-    pieces = {name: [read_image(f, (90, 90, 4))
-                     for f in sorted((Path(cutouts) / name).glob("single_*.png"))]
-              for name in classes}
+    pieces = {}
+    for name in classes:
+        unique = {}
+        for source in sorted((Path(cutouts) / name).glob("single_*.png")):
+            chip = read_image(source, (90, 90, 4))
+            unique.setdefault(hashlib.sha256(chip).digest(), chip)
+        pieces[name] = list(unique.values())
     validate_materials(boards, pieces, classes)
     return boards, pieces
 
