@@ -1,19 +1,8 @@
-"""
-train_patch_classifier.py
-工业级中国象棋两阶段架构 - Stage 2 高清局部单兵分类器训练引擎：
-- 严格运行于本地 NVIDIA RTX 4060 GPU (CUDA:0)
-- 15 分类任务: 0: empty (.) + 14 类实体棋子 (KABNRCP / kabnrcp)
-- 输入分辨率: 64x64 高清切片 (原图 6 倍以上分辨率，笔画与红黑对比极其鲜明)
-- 彻底无偏置 (Zero Position Bias): 分类器只看 64x64 切片，完全不输入棋盘坐标，从数学上根除“开局位置幻觉”
-- 极端物理偏心与旋转抗扰: 训练时注入 0~360° 任意旋转 + +/-14 px (+/-12mm) 手工摆棋偏心抖动
-- 实时在用户真实实拍测试盘面 (3,600+ 真实交叉点) 上进行严格量化评估
-- 训练完成后自动导出 ONNX 模型与量化图表
-"""
+"""MobileNetV3-Small 15 类 64×64 切片训练。空点与实体切片动态合成，按 40 张实拍标准开局图选模。"""
 
 import os
 import sys
 import time
-import json
 import random
 import numpy as np
 import cv2
@@ -22,9 +11,6 @@ import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 import timm
 
 # 强制 UTF-8 编码
@@ -38,6 +24,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from recognition.onnx_pipeline.chess_recognizer import ChessRecognizer
+from recognition import training_checks as checks
 
 # 15 类定义
 PATCH_CLASSES = [
@@ -151,8 +138,8 @@ def apply_patch_augmentation(patch_rgb):
 class SyntheticPatchDataset(Dataset):
     """
     高保真 64x64 单兵切片动态合成训练集
-    - 50% 概率生成各类实体棋子切片 (支持 0~360° 旋转 + +/-14px 手摆偏心)
-    - 50% 概率生成各类纯空交叉点切片 (含横竖十字、楚河边界、星位符号、纯木纹)
+    - 75% 概率生成各类实体棋子切片 (支持 0~360° 旋转 + +/-14px 手摆偏心)
+    - 25% 概率生成各类纯空交叉点切片 (含横竖十字、楚河边界、星位符号、纯木纹)
     """
     def __init__(self,
                  empty_boards_dir: str,
@@ -163,35 +150,15 @@ class SyntheticPatchDataset(Dataset):
         self.samples_per_epoch = samples_per_epoch
         self.patch_size = patch_size
 
-        # 加载所有空白底图 (450x400)
-        self.empty_boards = []
-        if os.path.exists(empty_boards_dir):
-            for f in sorted(os.listdir(empty_boards_dir)):
-                if f.lower().endswith(('.jpg', '.png')):
-                    img = cv2.imread(os.path.join(empty_boards_dir, f))
-                    if img is not None:
-                        self.empty_boards.append(img)
-        if len(self.empty_boards) == 0:
-            raise RuntimeError(f"未找到空白底图: {empty_boards_dir}")
-
-        # 加载 14 类棋子透明切片 PNG
-        self.cutouts = {c: [] for c in PATCH_CLASSES if c != 'empty'}
-        for cname in self.cutouts.keys():
-            cdir = os.path.join(cutouts_dir, cname)
-            if os.path.exists(cdir):
-                for f in os.listdir(cdir):
-                    if f.lower().endswith('.png'):
-                        p = cv2.imread(os.path.join(cdir, f), cv2.IMREAD_UNCHANGED)
-                        if p is not None and p.ndim == 3 and p.shape[2] == 4:
-                            self.cutouts[cname].append(p)
-            if len(self.cutouts[cname]) == 0:
-                print(f"⚠️ 警告: 类别 {cname} 未找到切片素材")
+        self.empty_boards, self.cutouts = checks.load_materials(
+            empty_boards_dir, cutouts_dir, PATCH_CLASSES[1:]
+        )
 
         # 归一化参数
         self.mean = np.array([123.675, 116.28, 103.53], dtype=np.float32)
         self.std = np.array([58.395, 57.12, 57.375], dtype=np.float32)
 
-        # 450x400 底图上的理论交叉点中心 (列步长 43.75, 行步长 44.44)
+        # 400x450 底图上的理论交叉点中心 (列步长 43.75, 行步长 44.44)
         self.pad = 50
         self.w_step = 350.0 / 8.0
         self.h_step = 400.0 / 9.0
@@ -220,7 +187,7 @@ class SyntheticPatchDataset(Dataset):
         return patch
 
     def __getitem__(self, idx: int):
-        # 50% 概率生成空点样本，50% 概率生成有子样本 (保持 15 类严格均衡)
+        # 25% 概率生成空点样本，75% 概率生成有子样本，有子样本在 14 类中均匀抽取
         is_empty = (random.random() < 0.25)
 
         bg_patch = self._get_empty_bg_patch()
@@ -271,6 +238,8 @@ class SyntheticPatchDataset(Dataset):
             if px2 > px1 and py2 > py1:
                 sub_cutout = cutout[cy1:cy2, cx1:cx2]
                 alpha = sub_cutout[:, :, 3:4].astype(np.float32) / 255.0
+                if not alpha.any():
+                    raise ValueError(f"Invisible cutout for {cname}")
                 chip_rgb = sub_cutout[:, :, :3].astype(np.float32)
 
                 bg_roi = bg_patch[py1:py2, px1:px2].astype(np.float32)
@@ -293,7 +262,7 @@ class SyntheticPatchDataset(Dataset):
 class RealBoardPatchValDataset(Dataset):
     """
     真实实拍盘面交叉点切片验证集
-    从用户 40 张开局图 + 实战中局图提取每一个交叉点的 64x64 切片与客观真实真值
+    使用标准开局模板为每个交叉点的 64x64 切片标注类别
     """
     def __init__(self, recognizer: ChessRecognizer, raw_images_dir: str, num_boards: int = 40):
         super().__init__()
@@ -306,19 +275,8 @@ class RealBoardPatchValDataset(Dataset):
         h_step = 400.0 / 9.0
 
         print(f"🔹 正在从 {num_boards} 张真实实拍盘面中切片提取客观验证集...")
-        for i in range(1, num_boards + 1):
-            fname = f"indoor_normal_{i:04d}.jpg"
-            p = os.path.join(raw_images_dir, fname)
-            if not os.path.exists(p):
-                continue
-            img = cv2.imread(p)
-            if img is None:
-                continue
-
-            # 透视拉平 (450x500)
-            corners, scores = recognizer.predict_corners(img)
-            warped, _ = recognizer.warp_chessboard(img, corners)
-
+        self.num_boards = num_boards
+        for i, warped in checks.opening_boards(recognizer, raw_images_dir, range(1, num_boards + 1)):
             # 扩展边界防止边缘越界
             half = 32
             padded = cv2.copyMakeBorder(warped, half, half, half, half, cv2.BORDER_REFLECT)
@@ -351,7 +309,29 @@ class RealBoardPatchValDataset(Dataset):
 # =============================================================================
 # 主训练与评估流程
 # =============================================================================
+def board_matches(cells, expected):
+    """Count only complete boards, with every intersection present exactly once."""
+    boards = {idx for idx, _, _ in cells}
+    checks.require_count(len(boards), expected)
+    if boards != set(range(1, expected + 1)) or len(cells) != expected * 90:
+        raise ValueError("Unexpected board IDs or incomplete boards")
+    perfect = 0
+    for idx in boards:
+        values = [cells.get((idx, row, col)) for row in range(10) for col in range(9)]
+        if None in values:
+            raise ValueError(f"Missing cell on board {idx}")
+        perfect += all(values)
+    return perfect, len(boards)
+
+
 def main():
+    checks.require_exporter()
+    with checks.staged_outputs(os.path.join(PROJECT_ROOT, "recognition")) as stage:
+        train(stage)
+    print("已更新检查点和 ONNX 模型")
+
+
+def train(stage):
     print("=" * 75)
     print("🚀 [ChessRobot] 启动中国象棋单兵 64x64 高清切片分类器训练引擎")
     print("=" * 75)
@@ -365,10 +345,8 @@ def main():
     empty_boards_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "rectified_empty_boards")
     cutouts_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "piece_cutouts")
     raw_images_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "raw_dataset", "indoor_normal")
-    save_model_path = os.path.join(PROJECT_ROOT, "recognition", "best_patch_mobilenetv3.pth")
-    onnx_save_path = os.path.join(PROJECT_ROOT, "recognition", "models", "onnx", "patch_classifier_mobilenetv3.onnx")
-    results_dir = os.path.join(PROJECT_ROOT, "recognition", "evaluation_results")
-    os.makedirs(results_dir, exist_ok=True)
+    save_model_path = stage / "best_patch_mobilenetv3.pth"
+    onnx_save_path = stage / "models" / "onnx" / "patch_classifier_mobilenetv3.onnx"
 
     EPOCHS = 20
     BATCH_SIZE = 64
@@ -403,16 +381,16 @@ def main():
     print("🔹 初始化 MobileNetV3-Small 预训练主干网络 (15 类别输出)...")
     model = timm.create_model('mobilenetv3_small_050', pretrained=True, num_classes=15).to(device)
 
-    # 3. 严格无偏置损失函数 (所有 15 类别权重严格等于 1.0，绝不压低空位惩罚！)
+    # 3. 交叉熵与标签平滑，各类等权
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     optimizer = AdamW(model.parameters(), lr=LR, weight_decay=1e-3)
     scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS, eta_min=1e-6)
-    scaler = torch.cuda.amp.GradScaler()
+    scaler = torch.amp.GradScaler("cuda")
 
-    best_val_acc = 0.0
+    best_val_acc = -1.0
     history = {"train_loss": [], "val_acc": [], "board_perfect_rate": []}
 
-    print(f"\n🟢 [开始迭代] 总轮数: {EPOCHS} | 每轮训练样本: 4800 | 验证样本: {len(val_dataset)}")
+    print(f"\n🟢 [开始迭代] 总轮数: {EPOCHS} | 每轮训练样本: {len(train_dataset)} | 验证样本: {len(val_dataset)}")
     start_time = time.time()
 
     for epoch in range(1, EPOCHS + 1):
@@ -420,52 +398,65 @@ def main():
         model.train()
         total_loss = 0.0
         batches = 0
+        updated = False
 
         for images, targets in train_loader:
             images = images.to(device, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
 
             optimizer.zero_grad()
-            with torch.cuda.amp.autocast():
+            with torch.amp.autocast("cuda"):
                 outputs = model(images)
+                checks.check_batch(outputs, targets, 15)
                 loss = criterion(outputs, targets)
+                checks.check_loss(loss)
 
             scaler.scale(loss).backward()
+            scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            # AMP skips a step on gradient overflow and lowers its scale.
+            updated |= scaler.get_scale() >= scale
 
             total_loss += loss.item()
             batches += 1
 
-        avg_loss = total_loss / max(1, batches)
+        checks.require_count(batches, len(train_loader))
+        if not updated:
+            raise ValueError("All optimizer steps were skipped")
+        avg_loss = total_loss / batches
         scheduler.step()
 
         # 验证评估
         model.eval()
         correct_cells = 0
         total_cells = 0
-        board_errors = {b: 0 for b in range(1, 41)}
+        cells = {}
 
         with torch.no_grad():
             for images, targets, board_ids, rows, cols in val_loader:
                 images = images.to(device, non_blocking=True)
                 targets = targets.to(device, non_blocking=True)
 
-                with torch.cuda.amp.autocast():
+                with torch.amp.autocast("cuda"):
                     outputs = model(images)
+                    checks.check_batch(outputs, targets, 15)
                     preds = torch.argmax(outputs, dim=-1)
 
                 is_correct = (preds == targets)
                 correct_cells += is_correct.sum().item()
                 total_cells += targets.size(0)
 
-                for b_id, ok in zip(board_ids.tolist(), is_correct.tolist()):
-                    if not ok:
-                        board_errors[b_id] += 1
+                for key, ok in zip(zip(board_ids.tolist(), rows.tolist(), cols.tolist(), strict=True),
+                                   is_correct.tolist(), strict=True):
+                    if key in cells:
+                        raise ValueError(f"Repeated validation cell: {key}")
+                    cells[key] = ok
 
-        val_acc = (correct_cells / max(1, total_cells)) * 100.0
-        perfect_boards = sum(1 for err in board_errors.values() if err == 0)
-        perfect_rate = (perfect_boards / 40.0) * 100.0
+        perfect_boards, board_count = board_matches(cells, val_dataset.num_boards)
+        checks.require_count(total_cells, len(val_dataset))
+        val_acc = (correct_cells / total_cells) * 100.0
+        perfect_rate = (perfect_boards / board_count) * 100.0
 
         history["train_loss"].append(round(avg_loss, 4))
         history["val_acc"].append(round(val_acc, 2))
@@ -473,29 +464,17 @@ def main():
 
         ep_time = time.time() - ep_t0
         print(f"Epoch [{epoch:02d}/{EPOCHS:02d}] ({ep_time:.1f}s) | Train Loss: {avg_loss:.4f} | "
-              f"Val Patch Acc: {val_acc:.2f}% | 100% Perfect Boards: {perfect_boards}/40 ({perfect_rate:.1f}%)")
+              f"Val Patch Acc: {val_acc:.2f}% | 100% Perfect Boards: {perfect_boards}/{board_count} ({perfect_rate:.1f}%)")
 
         if val_acc > best_val_acc:
             best_val_acc = val_acc
-            torch.save(model.state_dict(), save_model_path)
-            # 导出 ONNX
-            model.eval()
-            dummy = torch.randn(1, 3, 64, 64, device=device)
-            torch.onnx.export(
-                model,
-                dummy,
-                onnx_save_path,
-                input_names=['input'],
-                output_names=['output'],
-                dynamic_axes={'input': {0: 'batch'}, 'output': {0: 'batch'}},
-                opset_version=14
-            )
+            checks.save_checkpoint(model, save_model_path)
 
+    checks.export_patches(model, save_model_path, onnx_save_path, device, val_loader, 15)
     total_time = time.time() - start_time
     print("\n" + "=" * 75)
     print(f"🎉 单兵分类器训练与导出圆满完成！总用时: {total_time:.1f} 秒")
     print(f"🔥 最佳验证单点准确率: {best_val_acc:.2f}%")
-    print(f"📦 ONNX 导出成功: {onnx_save_path}")
     print("=" * 75)
 
 

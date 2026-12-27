@@ -1,9 +1,8 @@
 """
 dataset_generator.py
 动态棋盘数据合成引擎与 PyTorch 数据集：
-- 基于 40 张预校正的真实空白棋盘底图 (450, 400)
-- 基于 192 张真实提取的 14 类透明棋子切片 (RGBA)
-- 动态合成 4 种对局盘面：标准开局 (30%)、动态中局 (40%)、残局 (20%)、随机棋局 (10%)
+- 预校正空棋盘底图 (450, 400) 与 14 类单子特写透明切片 (single_*.png)
+- 采样标准开局 (35%)、变动布局 (40%)、残局 (15%)、随机布局 (10%)，用于视觉增强
 - 棋子 0~360° 旋转、微缩放、毫米级交点偏心抖动
 - 全套高鲁棒性光照增强 (室外强光反光、室内暗光噪点、色温漂移、阴影遮挡)
 - 输出 256x256 标准输入张量与 90 格类别标签 (0~15)
@@ -15,14 +14,12 @@ import numpy as np
 import cv2
 import torch
 from torch.utils.data import Dataset
-from heavy_augmentations import (
-    apply_outdoor_glare,
-    apply_indoor_dark_and_noise,
-    apply_color_temperature_shift,
-    apply_cast_shadows,
-    rotate_and_jitter_piece,
-    apply_full_heavy_augmentation
-)
+if __package__:
+    from .heavy_augmentations import rotate_and_jitter_piece, apply_full_heavy_augmentation
+    from .training_checks import load_materials, read_image, require_count
+else:
+    from heavy_augmentations import rotate_and_jitter_piece, apply_full_heavy_augmentation
+    from training_checks import load_materials, read_image, require_count
 
 DICT_CATE_NAMES = {
     'point': '.',
@@ -116,31 +113,9 @@ class SyntheticChessDataset(Dataset):
         self.target_size = target_size
         self.is_training = is_training
 
-        # 加载所有空白底图到内存
-        self.empty_boards = []
-        if os.path.exists(empty_boards_dir):
-            for f in sorted(os.listdir(empty_boards_dir)):
-                if f.lower().endswith(('.jpg', '.png')):
-                    img = cv2.imread(os.path.join(empty_boards_dir, f))
-                    if img is not None:
-                        self.empty_boards.append(img)
-        if len(self.empty_boards) == 0:
-            raise RuntimeError(f"未找到空白棋盘底图: {empty_boards_dir}")
-
-        # 加载所有棋子透明切片
-        self.cutouts = {c: [] for c in CHAR_TO_NAME.values()}
-        for cname in self.cutouts.keys():
-            cdir = os.path.join(cutouts_dir, cname)
-            if os.path.exists(cdir):
-                for f in os.listdir(cdir):
-                    if f.lower().endswith('.png'):
-                        p = cv2.imread(os.path.join(cdir, f), cv2.IMREAD_UNCHANGED)
-                        if p is not None and p.ndim == 3 and p.shape[2] == 4:
-                            self.cutouts[cname].append(p)
-            if len(self.cutouts[cname]) == 0:
-                print(f"⚠️ 警告: 类别 {cname} 未找到切片 PNG")
-
-        # 归一化参数 (标准 ImageNet 或 OpenMMLab CChess)
+        self.empty_boards, self.cutouts = load_materials(
+            empty_boards_dir, cutouts_dir, CHAR_TO_NAME.values()
+        )
         self.mean = np.array([123.675, 116.28, 103.53], dtype=np.float32)
         self.std = np.array([58.395, 57.12, 57.375], dtype=np.float32)
 
@@ -162,7 +137,7 @@ class SyntheticChessDataset(Dataset):
             to_remove = random.sample(pieces_pos, min(num_remove, len(pieces_pos)))
             for r, c in to_remove:
                 layout[r][c] = '.'
-            # 随机将 2~6 个子移动到附近的空白格
+            # 随机将 2~6 个子移动到随机空位
             remaining_pos = [(r, c) for r in range(10) for c in range(9) if layout[r][c] != '.']
             empty_pos = [(r, c) for r in range(10) for c in range(9) if layout[r][c] == '.']
             num_move = min(random.randint(2, 6), len(remaining_pos), len(empty_pos))
@@ -173,7 +148,7 @@ class SyntheticChessDataset(Dataset):
                 layout[src[0]][src[1]] = '.'
             return layout
         elif mode < 0.90:
-            # 模式 3: 残局 (4~12 个棋子)
+            # 模式 3: 残局 (4~10 个棋子)
             layout = [['.' for _ in range(9)] for _ in range(10)]
             # 必定有双方将帅
             layout[random.randint(0, 2)][random.randint(3, 5)] = 'k'
@@ -187,7 +162,7 @@ class SyntheticChessDataset(Dataset):
                 layout[r][c] = random.choice(avail_chars)
             return layout
         else:
-            # 模式 4: 随机布局 (测试泛化与抗干扰)
+            # 模式 4: 随机布局 (增强训练样本)
             layout = [['.' for _ in range(9)] for _ in range(10)]
             all_chars = list(CHAR_TO_NAME.keys())
             all_pos = [(r, c) for r in range(10) for c in range(9)]
@@ -213,15 +188,13 @@ class SyntheticChessDataset(Dataset):
             for c in range(9):
                 char = layout[r][c]
                 flat_idx = r * 9 + c
-                labels[flat_idx] = CHAR_TO_IDX[char]
-
                 if char == '.':
                     continue
 
                 cname = CHAR_TO_NAME[char]
                 cutout_list = self.cutouts.get(cname, [])
                 if not cutout_list:
-                    continue
+                    raise ValueError(f"Missing cutouts for {cname}")
 
                 cutout = random.choice(cutout_list).copy()
 
@@ -266,10 +239,16 @@ class SyntheticChessDataset(Dataset):
                 if bx1 > bx0 and by1 > by0 and cx1 > cx0 and cy1 > cy0:
                     chip = cutout[cy0:cy1, cx0:cx1]
                     alpha = chip[:, :, 3:4].astype(np.float32) / 255.0
+                    if not alpha.any():
+                        raise ValueError(f"Invisible cutout for {cname}")
                     bg = board[by0:by1, bx0:bx1].astype(np.float32)
                     fg = chip[:, :, :3].astype(np.float32)
                     blended = bg * (1.0 - alpha) + fg * alpha
                     board[by0:by1, bx0:bx1] = np.clip(blended, 0, 255).astype(np.uint8)
+
+                    labels[flat_idx] = CHAR_TO_IDX[char]
+                else:
+                    raise ValueError(f"Cutout outside board: {cname}")
 
         # 5. 全套高强度光照与阴影数据增强
         if self.is_training:
@@ -288,15 +267,19 @@ class SyntheticChessDataset(Dataset):
 
 
 class RealValDataset(Dataset):
-    """用于在验证集上评估真实棋盘表现的 Dataset"""
-    def __init__(self, val_dir: str, target_size: tuple = (256, 256)):
+    """Forty fixed opening labels. The paired comparison uses pre-JPEG crops."""
+    def __init__(self, val_dir=None, target_size=(256, 256), *, crops=None):
         super().__init__()
+        if (val_dir is None) == (crops is None):
+            raise ValueError("Provide either the opening directory or the paired crops")
+        if val_dir is not None:
+            crops = [read_image(os.path.join(val_dir, f"val_{i:04d}.jpg"), (256, 256, 3))
+                     for i in range(1, 41)]
+        require_count(len(crops), 40)
+        if any(img.shape != (256, 256, 3) or img.dtype != np.uint8 for img in crops):
+            raise ValueError("Invalid opening validation crop")
+        self.images = crops
         self.target_size = target_size
-        self.image_paths = []
-        if os.path.exists(val_dir):
-            for f in sorted(os.listdir(val_dir)):
-                if f.lower().endswith(('.jpg', '.png')):
-                    self.image_paths.append(os.path.join(val_dir, f))
 
         self.mean = np.array([123.675, 116.28, 103.53], dtype=np.float32)
         self.std = np.array([58.395, 57.12, 57.375], dtype=np.float32)
@@ -310,12 +293,11 @@ class RealValDataset(Dataset):
         self.gt_labels = np.array(labels, dtype=np.int64)
 
     def __len__(self):
-        return len(self.image_paths)
+        return len(self.images)
 
     def __getitem__(self, idx: int):
-        img_path = self.image_paths[idx]
-        img = cv2.imread(img_path)
-        if img.shape[:2] != self.target_size:
+        img = self.images[idx]
+        if img.shape[:2] != self.target_size[::-1]:
             img = cv2.resize(img, self.target_size)
 
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32)

@@ -1,15 +1,4 @@
-"""
-train_piece_classifier_14cls.py
-专为中国象棋 14 类实体棋子打造的高清 64x64 单兵识别网络：
-- 严格运行于 NVIDIA RTX 4060 GPU (CUDA:0)
-- 14 类实体棋子细粒度分类 (KABNRCP / kabnrcp)
-- 数据源: 
-    1. 真实拍摄盘面切片 (30 张实战开局图，960 个真实物理棋子)
-    2. 单兵特写图库 (single_pieces)
-    3. 动态合成增强切片 (piece_cutouts 0~360° 旋转 + +/-14 px (+/-12mm) 偏心抖动)
-- 客观验证: 10 张未见过的真实测试盘面 (320 个真实物理棋子) + 走子中局实战切片
-- 导出超轻量生产级 ONNX 模型 (仅 2MB，GPU 推理 < 0.2ms，CPU 推理 < 1ms)
-"""
+"""MobileNetV3-Small 14 类 64×64 切片训练。实拍开局图 1–30 与增强素材训练，31–40 用于选模。"""
 
 import os
 import sys
@@ -35,6 +24,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from recognition.onnx_pipeline.chess_recognizer import ChessRecognizer
+from recognition import training_checks as checks
 
 # 14 类实体棋子定义
 PIECE_CLASSES_14 = [
@@ -133,6 +123,13 @@ def apply_color_augmentations(img_rgb):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def validate_crops(crops):
+    if not crops or any(crop.shape != (64, 64, 3) or crop.dtype != np.uint8
+                        or not isinstance(label, (int, np.integer))
+                        or not 0 <= label < len(PIECE_CLASSES_14) for crop, label in crops):
+        raise ValueError("Missing or invalid opening crops")
+
+
 class HybridPieceDataset(Dataset):
     """
     融合真实实拍切片与动态合成增强切片的高保真数据集
@@ -144,6 +141,8 @@ class HybridPieceDataset(Dataset):
                  samples_per_epoch: int = 3600,
                  patch_size: int = 64):
         super().__init__()
+        checks.validate_materials(empty_boards, cutouts, PIECE_CLASSES_14)
+        validate_crops(real_crops)
         self.real_crops = real_crops  # list of (crop_bgr, label_idx)
         self.empty_boards = empty_boards
         self.cutouts = cutouts
@@ -206,6 +205,8 @@ class HybridPieceDataset(Dataset):
         if px2 > px1 and py2 > py1:
             sub = cutout[cy1:cy2, cx1:cx2]
             alpha = sub[:, :, 3:4].astype(np.float32) / 255.0
+            if not alpha.any():
+                raise ValueError(f"Invisible cutout for {cname}")
             chip_rgb = sub[:, :, :3].astype(np.float32)
             bg_roi = bg_patch[py1:py2, px1:px2].astype(np.float32)
             blended = chip_rgb * alpha + bg_roi * (1.0 - alpha)
@@ -218,7 +219,7 @@ class HybridPieceDataset(Dataset):
         if random.random() < 0.5 and len(self.real_crops) > 0:
             crop_bgr, label_idx = random.choice(self.real_crops)
             crop_bgr = crop_bgr.copy()
-            # 0~360° 全向随机旋转，保证任意方向放置的棋子均能 100% 精准识别
+            # 0~360° 全向随机旋转
             angle = random.uniform(0, 360)
             crop_bgr = rotate_image(crop_bgr, angle)
         else:
@@ -236,9 +237,10 @@ class HybridPieceDataset(Dataset):
 
 class RealPieceValDataset(Dataset):
     """
-    真实测试集切片 Dataset (14 类)
+    开局验证集切片 Dataset (14 类)
     """
     def __init__(self, val_samples: list):
+        validate_crops(val_samples)
         self.samples = val_samples  # list of (crop_bgr, label_idx)
         self.mean = np.array([123.675, 116.28, 103.53], dtype=np.float32)
         self.std = np.array([58.395, 57.12, 57.375], dtype=np.float32)
@@ -254,7 +256,7 @@ class RealPieceValDataset(Dataset):
         return tensor, torch.tensor(label_idx, dtype=torch.long)
 
 
-def extract_crops_from_boards(rec, raw_images_dir, board_range):
+def extract_crops_from_boards(rec, raw_images_dir, board_range, seen=None):
     """从指定范围的实拍盘面中提取真实物理棋子切片 (64x64)"""
     crops = []
     pad = 50
@@ -262,17 +264,8 @@ def extract_crops_from_boards(rec, raw_images_dir, board_range):
     h_step = 400.0 / 9.0
     half = 32
 
-    for i in board_range:
-        fname = f"indoor_normal_{i:04d}.jpg"
-        p = os.path.join(raw_images_dir, fname)
-        if not os.path.exists(p):
-            continue
-        img = cv2.imread(p)
-        if img is None:
-            continue
-
-        corners, scores = rec.predict_corners(img)
-        warped, _ = rec.warp_chessboard(img, corners)
+    board_range = tuple(board_range)
+    for i, warped in checks.opening_boards(rec, raw_images_dir, board_range, seen):
         padded = cv2.copyMakeBorder(warped, half, half, half, half, cv2.BORDER_REFLECT)
 
         for r in range(10):
@@ -288,12 +281,20 @@ def extract_crops_from_boards(rec, raw_images_dir, board_range):
                 patch = padded[cy - 32:cy + 32, cx - 32:cx + 32].copy()
                 crops.append((patch, label_idx))
 
+    checks.require_count(len(crops), 32 * len(board_range))
     return crops
 
 
 def main():
+    checks.require_exporter()
+    with checks.staged_outputs(os.path.join(PROJECT_ROOT, "recognition")) as stage:
+        train(stage)
+    print("已更新检查点和 ONNX 模型")
+
+
+def train(stage):
     print("=" * 75)
-    print("🚀 [ChessRobot] 启动 14 类实体棋子单兵分类器训练 (RTX 4060 GPU)")
+    print("🚀 [ChessRobot] 启动 14 类实体棋子单兵分类器训练 (CUDA)")
     print("=" * 75)
 
     if not torch.cuda.is_available():
@@ -305,30 +306,22 @@ def main():
     empty_boards_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "rectified_empty_boards")
     cutouts_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "piece_cutouts")
     raw_images_dir = os.path.join(PROJECT_ROOT, "recognition", "data", "raw_dataset", "indoor_normal")
-    save_pth_path = os.path.join(PROJECT_ROOT, "recognition", "best_piece_mobilenetv3.pth")
-    onnx_save_path = os.path.join(PROJECT_ROOT, "recognition", "models", "onnx", "piece_classifier_mobilenetv3.onnx")
+    save_pth_path = stage / "best_piece_mobilenetv3.pth"
+    onnx_save_path = stage / "models" / "onnx" / "piece_classifier_mobilenetv3.onnx"
 
     # 1. 提取实战切片 (训练集: 1~30号盘面，960颗实拍棋子; 验证集: 31~40号盘面，320颗实拍棋子)
     rec = ChessRecognizer()
+    seen = set()
     print("🔹 提取 1~30 号真实盘面切片作为实战训练素材...")
-    train_crops = extract_crops_from_boards(rec, raw_images_dir, range(1, 31))
+    train_crops = extract_crops_from_boards(rec, raw_images_dir, range(1, 31), seen)
     print(f"✅ 训练用实拍切片: {len(train_crops)} 张")
 
-    print("🔹 提取 31~40 号真实盘面切片作为独立盲测验证集...")
-    val_crops = extract_crops_from_boards(rec, raw_images_dir, range(31, 41))
-    print(f"✅ 盲测用实拍切片: {len(val_crops)} 张")
+    print("🔹 提取 31~40 号真实盘面切片作为开局验证集...")
+    val_crops = extract_crops_from_boards(rec, raw_images_dir, range(31, 41), seen)
+    print(f"✅ 验证用实拍切片: {len(val_crops)} 张")
 
     # 2. 读取空白棋盘底图与切片库
-    empty_boards = [cv2.imread(os.path.join(empty_boards_dir, f)) for f in os.listdir(empty_boards_dir) if f.endswith('.jpg')]
-    cutouts = {c: [] for c in PIECE_CLASSES_14}
-    for c in PIECE_CLASSES_14:
-        cdir = os.path.join(cutouts_dir, c)
-        if os.path.exists(cdir):
-            for f in os.listdir(cdir):
-                if f.endswith('.png'):
-                    im = cv2.imread(os.path.join(cdir, f), cv2.IMREAD_UNCHANGED)
-                    if im is not None and im.shape[2] == 4:
-                        cutouts[c].append(im)
+    empty_boards, cutouts = checks.load_materials(empty_boards_dir, cutouts_dir, PIECE_CLASSES_14)
 
     # 3. 构建 DataLoader
     EPOCHS = 25
@@ -354,15 +347,16 @@ def main():
     scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS, eta_min=1e-6)
     scaler = torch.amp.GradScaler('cuda')
 
-    best_val_acc = 0.0
+    best_val_acc = -1.0
     start_time = time.time()
-    print(f"🟢 [开始训练] 总轮数: {EPOCHS} | 每轮训练 3200 样本 | 验证集: {len(val_dataset)} 颗独立盲测棋子\n")
+    print(f"🟢 [开始训练] 总轮数: {EPOCHS} | 每轮训练 {len(train_dataset)} 样本 | 验证集: {len(val_dataset)} 颗开局验证棋子\n")
 
     for epoch in range(1, EPOCHS + 1):
         ep_t0 = time.time()
         model.train()
         total_loss = 0.0
         batches = 0
+        updated = False
 
         for images, targets in train_loader:
             images = images.to(device, non_blocking=True)
@@ -371,19 +365,27 @@ def main():
             optimizer.zero_grad()
             with torch.amp.autocast('cuda'):
                 outputs = model(images)
+                checks.check_batch(outputs, targets, 14)
                 loss = criterion(outputs, targets)
+                checks.check_loss(loss)
 
             scaler.scale(loss).backward()
+            scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            # AMP skips a step on gradient overflow and lowers its scale.
+            updated |= scaler.get_scale() >= scale
 
             total_loss += loss.item()
             batches += 1
 
-        avg_loss = total_loss / max(1, batches)
+        checks.require_count(batches, len(train_loader))
+        if not updated:
+            raise ValueError("All optimizer steps were skipped")
+        avg_loss = total_loss / batches
         scheduler.step()
 
-        # 在独立盲测集 (Boards 31-40) 评估
+        # 在开局验证集 (Boards 31-40) 评估
         model.eval()
         correct = 0
         total = 0
@@ -395,39 +397,29 @@ def main():
 
                 with torch.amp.autocast('cuda'):
                     outputs = model(images)
+                    checks.check_batch(outputs, targets, 14)
                     preds = torch.argmax(outputs, dim=-1)
 
                 correct += (preds == targets).sum().item()
                 total += targets.size(0)
 
-        val_acc = (correct / max(1, total)) * 100.0
+        checks.require_count(total, len(val_dataset))
+        val_acc = (correct / total) * 100.0
         ep_time = time.time() - ep_t0
 
         print(f"Epoch [{epoch:02d}/{EPOCHS:02d}] ({ep_time:.1f}s) | Train Loss: {avg_loss:.4f} | "
-              f"Real Test Acc: {correct}/{total} ({val_acc:.2f}%)")
+              f"Opening Val Acc: {correct}/{total} ({val_acc:.2f}%)")
         sys.stdout.flush()
 
-        if val_acc >= best_val_acc:
+        if val_acc > best_val_acc:
             best_val_acc = val_acc
-            torch.save(model.state_dict(), save_pth_path)
-            # 导出 ONNX
-            model.eval()
-            dummy = torch.randn(1, 3, 64, 64, device=device)
-            torch.onnx.export(
-                model,
-                dummy,
-                onnx_save_path,
-                input_names=['input'],
-                output_names=['output'],
-                dynamic_axes={'input': {0: 'batch'}, 'output': {0: 'batch'}},
-                opset_version=14
-            )
+            checks.save_checkpoint(model, save_pth_path)
 
+    checks.export_patches(model, save_pth_path, onnx_save_path, device, val_loader, 14)
     total_time = time.time() - start_time
     print("\n" + "=" * 75)
     print(f"🎉 14 类单兵分类器训练与导出圆满完成！总用时: {total_time:.1f} 秒")
-    print(f"🔥 最佳独立真实盲测准度: {best_val_acc:.2f}%")
-    print(f"📦 ONNX 模型已成功导出至: {onnx_save_path}")
+    print(f"🔥 最佳开局验证准确率: {best_val_acc:.2f}%")
     print("=" * 75)
 
 if __name__ == "__main__":
