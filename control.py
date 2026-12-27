@@ -18,6 +18,7 @@ class ChessArmController:
 
         self.hw = hardware if hardware is not None else PCA9685Driver()
         self._stop = threading.Event()
+        self._write_lock = threading.RLock()
         self._closed = False
 
         self.solver = solver if solver is not None else KinematicsSolver()
@@ -106,10 +107,15 @@ class ChessArmController:
         if self._stop.is_set():
             raise MotionError("Motion stopped; inspect the physical board before restarting")
 
+    def _write(self, command, *args):
+        # Recheck after the motion guard, immediately before each driver call.
+        with self._write_lock:
+            self._check_stop()
+            command(*args)
+
     def _send(self, point, pulses):
         for channel, us in zip(self.CHANNELS, pulses):
-            self._check_stop()
-            self.hw.set_pwm_us(channel, us)
+            self._write(self.hw.set_pwm_us, channel, us)
         self.cur_x, self.cur_y, self.cur_z = point
 
     def execute_move(self, x, y, z):
@@ -177,7 +183,7 @@ class ChessArmController:
             if point is not None:
                 self._send(point, value)
             elif value is not None:
-                self.hw.set_magnet(value)
+                self._write(self.hw.set_magnet, value)
             if self._stop.wait(delay):
                 raise MotionError("Motion interrupted")
         return True
@@ -193,7 +199,11 @@ class ChessArmController:
         return self._run([((tx, ty, tz), duration, None)])
 
     def request_stop(self):
+        # Block the next channel immediately, then drain any in-flight write.
+        # Never hold this lock across vision checks or trajectory delays.
         self._stop.set()
+        with self._write_lock:
+            pass
 
     @staticmethod
     def _contact(xyz, pickup):

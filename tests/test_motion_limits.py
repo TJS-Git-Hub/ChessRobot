@@ -146,6 +146,55 @@ class MotionLimits(unittest.TestCase):
         self.assertEqual(len(self.hw.pulses), 4)
         self.assertFalse(self.hw.magnets)
 
+    def test_stop_during_monitor_blocks_the_next_command(self):
+        for command in ((None, 0, True), (None, 0, False), (self.arm.WAIT_XYZ, 0, None)):
+            with self.subTest(command=command):
+                hw = Recorder()
+                arm = ChessArmController(hardware=hw, auto_home=False)
+                with self.assertRaises(MotionError):
+                    arm._run([command], motion_guard=arm.request_stop)
+                self.assertFalse(hw.magnets or hw.pulses)
+
+    def test_stop_drains_one_write_and_blocks_remaining_channels(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        entered, release = threading.Event(), threading.Event()
+        arm = ChessArmController(hardware=self.hw, auto_home=False)
+
+        def write(channel, pulse):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Driver was never released")
+            self.hw.pulses.append((channel, pulse))
+
+        self.hw.set_pwm_us = write
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            move = pool.submit(arm.execute_move, *arm.WAIT_XYZ)
+            try:
+                self.assertTrue(entered.wait(2))
+                stop = pool.submit(arm.request_stop)
+                self.assertTrue(arm._stop.wait(2))
+                self.assertFalse(stop.done())
+            finally:
+                release.set()
+            stop.result(timeout=2)
+            with self.assertRaises(MotionError):
+                move.result(timeout=2)
+        self.assertEqual([channel for channel, _ in self.hw.pulses], [0])
+
+    def test_shutdown_still_turns_off_the_magnet_after_stop(self):
+        from hardware import PCA9685Driver
+        driver = PCA9685Driver.__new__(PCA9685Driver)
+        driver.ch347 = Mock()
+        driver.dev_idx, driver.gpio2_mask = 0, 4
+        arm = ChessArmController(hardware=driver, auto_home=False)
+        arm.request_stop()
+        arm.shutdown()
+        arm.shutdown()
+        driver.ch347.CH347GPIO_Set.assert_called_once_with(0, 4, 4, 0)
+        driver.ch347.CH347CloseDevice.assert_called_once_with(0)
+
     def test_avoid_stranding_arm_after_cannon_check(self):
         from main import ChessRobotOrchestrator
         import threading

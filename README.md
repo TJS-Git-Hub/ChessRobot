@@ -58,6 +58,7 @@ The motion module converts move endpoints into arm coordinates and coordinates f
 - **Placement compensation:** empirical lateral scaling, radial correction, and reach-dependent height correction are applied before IK and tuned for placement offsets on this hardware.
 - **Pickup and transfer:** lateral travel occurs at clearance height. An 8 mm near-board hover precedes slow vertical contact; captures remove the target piece before transferring the moving piece.
 - **Interpolation and hardware:** Cartesian waypoints are interpolated at nominal 50 Hz. Joint angles become pulse commands through CH347 and PCA9685, while a GPIO-controlled relay switches the electromagnet.
+- **Software stop:** the controller rechecks the stop flag after motion monitoring and before each servo or magnet command. A stop request waits for any write in progress to finish. Driver shutdown still switches the magnet off.
 
 The implementation uses prescribed motion sequences and empirical compensation without measured joint-position or placement feedback. [Motion design, calibration, and equations](docs/technical-notes.en.md#motion-hardware)
 
