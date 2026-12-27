@@ -3,6 +3,11 @@ import os
 import sys
 import time
 
+if __package__:
+    from .image_output import save_images
+else:
+    from image_output import save_images
+
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 if hasattr(sys.stderr, 'reconfigure'):
@@ -121,7 +126,8 @@ def collect_pieces():
             save_path = os.path.join(piece_dir, filename)
 
             # 保存完全纯净无任何水印的原图
-            cv2.imwrite(save_path, frame)
+            if not save_images({save_path: frame}):
+                continue
             flash_frames = 3
             print(f"✅ 已保存: {piece_en} -> {filename} (当前已存 {existing_count + 1} 张)")
 

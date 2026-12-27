@@ -14,6 +14,7 @@ import numpy as np
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 from recognition.onnx_pipeline import ChessRecognizer
+from recognition.image_output import save_images
 
 save_cutouts_dir = os.path.join(project_root, "recognition", "data", "piece_cutouts")
 single_pieces_dir = os.path.join(project_root, "recognition", "data", "single_pieces")
@@ -91,8 +92,8 @@ def extract_from_single_pieces():
             rgba = cv2.resize(rgba, (90, 90), interpolation=cv2.INTER_AREA)
 
             out_name = f"single_{f.rsplit('.', 1)[0]}.png"
-            cv2.imwrite(os.path.join(out_dir, out_name), rgba)
-            extracted_counts[c] += 1
+            if save_images({os.path.join(out_dir, out_name): rgba}):
+                extracted_counts[c] += 1
 
     return extracted_counts
 
@@ -160,8 +161,8 @@ def extract_from_indoor_normal(recognizer: ChessRecognizer, max_boards=25):
                     out_dir = os.path.join(save_cutouts_dir, c_name)
                     os.makedirs(out_dir, exist_ok=True)
                     out_name = f"auto_b{f_idx:02d}_{r}_{col}.png"
-                    cv2.imwrite(os.path.join(out_dir, out_name), rgba)
-                    auto_counts[c_name] += 1
+                    if save_images({os.path.join(out_dir, out_name): rgba}):
+                        auto_counts[c_name] += 1
 
     return auto_counts
 
@@ -187,9 +188,11 @@ def main():
         total += tot
         print(f"{c:20s} | {sc:12d} | {ac:12d} | {tot:6d}")
     print("-" * 60)
-    print(f"🎉 全部 14 类棋子切片提取完毕，共获得 {total} 份高质量透明素材！")
+    covered = sum(bool(s_counts.get(name)) for name in CLASSES)
+    print(f"单兵特写覆盖 {covered}/{len(CLASSES)} 类，共写入 {total} 份切片")
     print(f"📁 保存目录: {save_cutouts_dir}")
+    return covered == len(CLASSES)
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(0 if main() else 1)
 

@@ -23,6 +23,7 @@ from localization.live_vision import (
     board_hand_count,
 )
 from recognition.onnx_pipeline.chess_recognizer import ChessRecognizer
+from recognition.image_output import save_images
 from localization.appearance_verifier import AppearanceTracker
 from localization.offset_measurement import VisionCalibration, CenterMeasurer
 from localization.camera_geometry import ImageGeometry
@@ -661,8 +662,9 @@ def main():
                             if gate.state == "OCCLUDED_OR_MOVING":
                                 emit("appearance_rejected", check=gate.last_appearance_check,
                                      reason=gate.reason)
-                                cv2.imwrite(str(args.output_dir/f"appearance_rejected_{packet.frame_id}_raw.jpg"),
-                                            packet.image)
+                                path = args.output_dir / f"appearance_rejected_{packet.frame_id}_raw.jpg"
+                                if not save_images({path: packet.image}):
+                                    emit("save_failed", file=path.name)
                     except Exception as exc:
                         gate.invalidate("外观验证异常，暂停输出")
                         tracker.clear()
@@ -677,8 +679,9 @@ def main():
                             accepted = gate.observe_neural_while_tracking(token, result, now, tracker)
                             if gate.epoch != before_epoch:
                                 emit("neural_tracking_rejected", observation=result, reason=gate.reason)
-                                cv2.imwrite(str(args.output_dir/f"neural_rejected_{inference_packet.frame_id}_raw.jpg"),
-                                            inference_packet.image)
+                                path = args.output_dir / f"neural_rejected_{inference_packet.frame_id}_raw.jpg"
+                                if not save_images({path: inference_packet.image}):
+                                    emit("save_failed", file=path.name)
                         else:
                             accepted = gate.accept(token, result, now)
                         if gate.display_output is not None:
@@ -689,13 +692,15 @@ def main():
                                     and result["grid_chars"] == gate.output["grid_chars"]):
                                 tracker.seed(gate.output, inference_packet, gate.epoch, result)
                                 reference_prefix = f"reference_{gate.epoch}_{inference_packet.frame_id}"
-                                cv2.imwrite(str(args.output_dir/f"{reference_prefix}_raw.png"),
-                                            inference_packet.image)
-                                cv2.imwrite(str(args.output_dir/f"{reference_prefix}_canonical.png"),
-                                            tracker.appearance.reference)
-                                emit("appearance_reference", epoch=gate.epoch,
-                                     frame_id=inference_packet.frame_id, prefix=reference_prefix,
-                                     observation=gate.output)
+                                if save_images({
+                                    args.output_dir / f"{reference_prefix}_raw.png": inference_packet.image,
+                                    args.output_dir / f"{reference_prefix}_canonical.png": tracker.appearance.reference,
+                                }):
+                                    emit("appearance_reference", epoch=gate.epoch,
+                                         frame_id=inference_packet.frame_id, prefix=reference_prefix,
+                                         observation=gate.output)
+                                else:
+                                    emit("save_failed", prefix=reference_prefix)
                             result = gate.output
                             change = describe_change(previous_grid, result["grid_chars"])
                             if change:
@@ -806,14 +811,13 @@ def main():
                         cv2.resizeWindow(WINDOW, 1600, 850)
                 if key == ord("s") and packet is not None:
                     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                    cv2.imwrite(str(args.output_dir/f"{stamp}_raw.png"), frame)
-                    cv2.imwrite(str(args.output_dir/f"{stamp}_overlay.png"), display)
-                    (args.output_dir/f"{stamp}.json").write_text(
-                        json.dumps({"state": gate.state, "result": gate.output,
-                                    "display_result": gate.display_output,
-                                    "preview": preview_state}, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
-                    emit("saved", prefix=stamp)
+                    data = {"state": gate.state, "result": gate.output,
+                            "display_result": gate.display_output, "preview": preview_state}
+                    saved = save_images({
+                        args.output_dir / f"{stamp}_raw.png": frame,
+                        args.output_dir / f"{stamp}_overlay.png": display,
+                    }, (args.output_dir / f"{stamp}.json", data))
+                    emit("saved" if saved else "save_failed", prefix=stamp)
             emit("stop")
     finally:
         try:

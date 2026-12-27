@@ -2,6 +2,11 @@ import cv2
 import os
 import time
 
+if __package__:
+    from .image_output import save_images
+else:
+    from image_output import save_images
+
 # 定义项目根目录
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 data_base_dir = os.path.join(project_root, "recognition", "data", "raw_dataset")
@@ -87,7 +92,8 @@ def collect_full_images():
             full_path = os.path.join(current_dir, filename)
 
             # 【关键保证】保存未经任何文字污染的原始图像
-            cv2.imwrite(full_path, frame)
+            if not save_images({full_path: frame}):
+                continue
             print(f"✅ [已保存原图] {filename} (分辨率: {frame.shape[1]}x{frame.shape[0]})")
             flash_frames = 3  # 闪烁反馈 3 帧
 

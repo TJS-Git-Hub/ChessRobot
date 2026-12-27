@@ -20,6 +20,72 @@ class TrainingIntegrity(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_locator_rejects_incompatible_metadata_and_labels(self):
+        from recognition.train import validate_dataset
+        yaml = self.root / "data.yaml"
+        config = "train: train/images\nval: valid/images\ntest: test/images\n"
+        for split in ("train", "valid", "test"):
+            images, labels = (self.root / split / n for n in ("images", "labels"))
+            images.mkdir(parents=True)
+            labels.mkdir()
+            (images / "a.jpg").touch()
+            (labels / "a.txt").write_text("0 0.5 0.5 0.2 0.2")
+        yaml.write_text(config + "nc: 14\nnames: [b_che]")
+        with self.assertRaises(ValueError):
+            validate_dataset(yaml)
+        yaml.write_text(config + "nc: 1\nnames: [piece]")
+        validate_dataset(yaml)
+        for bad in ("1 0.5 0.5 0.2 0.2", "0 0.5 nan 0.2 0.2", ""):
+            (labels / "a.txt").write_text(bad)
+            with self.assertRaises(ValueError):
+                validate_dataset(yaml)
+
+    def test_only_distinct_single_piece_pixels_are_sampled(self):
+        background = self.root / "background"
+        background.mkdir()
+        cv2.imencode(".png", np.zeros((450, 400, 3), np.uint8))[1].tofile(background / "1.png")
+        folder = self.root / "red_rook"
+        folder.mkdir()
+        chip = np.full((90, 90, 4), 255, np.uint8)
+        for name in ("single_a", "single_b"):
+            cv2.imencode(".png", chip)[1].tofile(folder / (name + ".png"))
+        self.assertEqual(len(checks.load_materials(background, self.root, ["red_rook"])[1]["red_rook"]), 1)
+
+    def test_snapshot_failure_does_not_publish_partial_images(self):
+        from recognition.image_output import save_images
+        raw, overlay, meta = (self.root / k for k in ("raw.png", "overlay.png", "info.json"))
+        img = np.ones((20, 20, 3), np.uint8)
+        self.assertTrue(save_images({raw: img, overlay: img}, (meta, {"v": 1})))
+        before = {p: p.read_bytes() for p in self.root.iterdir()}
+        write = cv2.imwrite
+        for result in (False, OSError("disk full")):
+            def fail(path, pixels):
+                if path.endswith("_raw.png"):
+                    return write(path, pixels)
+                if isinstance(result, OSError):
+                    raise result
+                return result
+            with patch.object(cv2, "imwrite", side_effect=fail):
+                self.assertFalse(save_images({raw: img * 2, overlay: img}, (meta, {"v": 2})))
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
+
+    def test_rollback_when_final_publication_fails(self):
+        import os
+        from recognition.image_output import save_images
+        raw, meta = self.root / "raw.png", self.root / "info.json"
+        raw.write_bytes(b"original")
+        publish = os.replace
+
+        def interrupted(source, dest):
+            if dest == meta:
+                raise OSError("write failed")
+            publish(source, dest)
+
+        with patch("recognition.image_output.os.replace", side_effect=interrupted):
+            self.assertFalse(save_images({raw: np.zeros((12, 12, 3), np.uint8)}, (meta, {})))
+        self.assertEqual(raw.read_bytes(), b"original")
+        self.assertEqual(list(self.root.iterdir()), [raw])
+
     def test_missing_and_damaged_openings(self):
         with self.assertRaises(FileNotFoundError):
             data.RealValDataset(self.root)

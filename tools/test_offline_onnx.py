@@ -2,7 +2,7 @@
 test_offline_onnx.py: 测试本地 ONNX 两阶段象棋盘面识别流水线
 用法：
   python tools/test_offline_onnx.py --image path/to/chessboard.jpg
-  python tools/test_offline_onnx.py --dummy   # 使用随机测试图验证模型前向推理
+  python tools/test_offline_onnx.py --dummy   # 使用合成图检查处理流程，角点被拒时不运行分类
   python tools/test_offline_onnx.py --cam     # 抓取单帧摄像头实时测试
 """
 
@@ -26,6 +26,7 @@ sys.path.insert(0, project_root)
 
 
 from recognition.onnx_pipeline import ChessRecognizer
+from recognition.image_output import save_images
 
 def print_ascii_board(grid_chars):
     print("\n" + "=" * 35)
@@ -45,7 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description="ChessRobot 离线 ONNX 两阶段识别测试")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--image", type=str, default="", help="待测试的棋盘图片路径")
-    modes.add_argument("--dummy", action="store_true", help="仅验证合成图前向计算，不计算准确率")
+    modes.add_argument("--dummy", action="store_true", help="合成图检查，几何拒绝时跳过分类")
     modes.add_argument("--cam", action="store_true", help="调用摄像头拍照测试")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--output-dir", type=Path, default=Path.home()/".codex/cache/tasks/chessrobot-image"/datetime.now().strftime("%Y%m%d_%H%M%S"))
@@ -104,13 +105,13 @@ def main():
         raise ValueError("未提供有效图片且没有可用样本；请指定 --image，或显式使用 --dummy 仅验证计算")
 
     if img is None:
-        print("ℹ️ 生成明确标记的虚拟图片，仅验证前向计算，不评估识别准确率...")
+        print("ℹ️ 生成明确标记的虚拟图片，几何拒绝时跳过分类，不评估识别准确率...")
         img = np.full((720, 1280, 3), 200, dtype=np.uint8)
         # 画一个简单的深色方框模拟棋盘
         cv2.rectangle(img, (300, 100), (980, 620), (50, 50, 50), 3)
         source_name = "synthetic_dummy"
 
-    print("🧠 [3/3] 正在执行端到端两阶段推理 (RTMPose 角点定位 + SwinV2 盘面分类)...")
+    print("🧠 [3/3] 正在执行角点定位，通过几何检查后再进行盘面分类...")
     res = recognizer.recognize_full(img)
 
     print("\n" + "-" * 50)
@@ -130,9 +131,14 @@ def main():
     out_dir = str(args.output_dir.resolve())
     os.makedirs(out_dir, exist_ok=True)
     out_vis_path = os.path.join(out_dir, f"test_vis_{source_name}.jpg")
-    cv2.imwrite(out_vis_path, res['debug_visualization'])
+    if not save_images({out_vis_path: res['debug_visualization']}):
+        return False
     print(f"💾 可视化角点与检测结果已保存至: {out_vis_path}")
-    print("✅ 本次前向推理完成。正确率需要人工真值核对。")
+    if res.get("warped_image") is None:
+        print("未执行盘面分类，角点或几何检查未通过。", res.get("rejection", ""))
+        return args.dummy
+    print("✅ 角点定位与盘面分类均已执行。正确率需要人工真值核对。")
+    return True
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(0 if main() else 1)
