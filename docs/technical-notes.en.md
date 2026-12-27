@@ -106,6 +106,10 @@ The reference pose configuration uses `KLDiscretLoss` and `SoftWeightSmoothL1Los
 
 The course robot used Generation 3. The Gen4 candidate integrates board observation, game-state synchronization and post-move frame checks, with 180 offline tests recorded. The default RTMPose and SwinV2 weights were reused. Physical calibration and operation with the camera and arm remain to be verified. See the [release notes](releases/v2.3.0-vision-offline-rc.1.md).
 
+**Training and validation.** The 14-class MobileNet uses opening images 1–30 for training and 31–40 for model selection. The 15-class patch model includes empty intersections. Both that model and Tiny use all 40 opening images for selection. All three generators use `single_*.png` close-ups and exclude `auto_b*` crops from those boards. Older checkpoints may still reflect overlapping sources.
+
+The [paired replay](../recognition/evaluation_results/evaluation_metrics.json) uses the same center crops and the native input size of each model. Before rule refinement, Nano matched 3,570/3,600 intersections and 17/40 boards. Tiny matched 3,599/3,600 and 39/40. A class with no examples has a null score. These figures describe development data only. See [training inputs and replay procedure](../recognition/evaluation_results/README.md).
+
 The reference README reports `full-err-zero = 0.83` on its validation data: 83% of evaluated board images had every intersection correct. It does not mean every input is error-free, and it is not a ChessRobot measurement.
 
 ![Rectification and independent recognition example](images/vision_real_experiments.png)

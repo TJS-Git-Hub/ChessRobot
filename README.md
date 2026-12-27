@@ -48,6 +48,8 @@ These four generations describe successive responses to engineering bottlenecks.
 | **3 — Localization and state tracking** | Single-class localization, homography mapping, track stabilization, and human-confirmed board differences. | Physical course prototype, with standard-opening initialization and manual confirmation. |
 | **4 — Rectified grid classification** | Four-corner pose estimation, perspective normalization, synthetic board data, and Swin-based classification of 90 intersections into 16 states. | Integrated into observation and simulation, with offline verification. Physical calibration and camera/arm acceptance remain pending. |
 
+The default recognizer uses SwinV2 Nano. The [opening comparison](recognition/evaluation_results/evaluation_metrics.json) runs Nano and experimental Tiny on the same 40 photographs before rule refinement. It measures agreement with one opening layout. The robot’s move results are recorded separately.
+
 [Vision algorithms, data, and training records](docs/technical-notes.en.md#vision-history) · [Generation 3 mechanisms](docs/technical-notes.en.md#vision-generation-3)
 
 ### Motion control: from board intersections to magnetic pickup

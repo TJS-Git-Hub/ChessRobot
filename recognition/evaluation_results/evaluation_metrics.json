@@ -1,6 +1,17 @@
 {
-  "final_cell_accuracy_pct": 100.0,
-  "final_full_board_100pct_match_pct": 100.0,
+  "validation": {
+    "split": "indoor_normal_0001..0040, standard opening, model selection",
+    "preprocessing": "center 400x450 BGR, Nano 280x315, Tiny 256x256, no rule refinement",
+    "crops_sha256": "20b91426f60f10fd160ed1648c83f01d097dea30f23f879c9469dbe63e62aa93",
+    "pose_sha256": "fbd895d40ab81b41b8188f881866485678b7871775821aa50cfe74004a1dc796",
+    "nano_sha256": "da66ba9809f15127f8ae729b1755e42ee61c100c4f9979ce0ef13602ac471298",
+    "run": "Existing ONNX files, paired opening replay only. Historical training may share source photographs.",
+    "tiny_sha256": "276a1ea7d2cd626f1456b84dc9fe038fc6d59086d9b6bc7c45ef25fc03691807"
+  },
+  "selection_cell_accuracy_pct": null,
+  "selection_full_board_match_pct": null,
+  "final_cell_accuracy_pct": 99.97,
+  "final_full_board_100pct_match_pct": 97.5,
   "baseline_cell_accuracy_pct": 99.17,
   "baseline_full_board_match_pct": 42.5,
   "corner_black_rook_accuracy_pct": 100.0,
@@ -32,7 +43,7 @@
     "other": {
       "total": 0,
       "correct": 0,
-      "accuracy_pct": 100.0
+      "accuracy_pct": null
     },
     "red_king": {
       "total": 40,
@@ -66,8 +77,8 @@
     },
     "red_pawn": {
       "total": 200,
-      "correct": 200,
-      "accuracy_pct": 100.0
+      "correct": 199,
+      "accuracy_pct": 99.5
     },
     "black_king": {
       "total": 40,
@@ -103,6 +114,184 @@
       "total": 200,
       "correct": 200,
       "accuracy_pct": 100.0
+    }
+  },
+  "baseline_nano": {
+    "boards": 40,
+    "correct_boards": 17,
+    "correct_cells": 3570,
+    "cell_accuracy_pct": 99.17,
+    "full_board_match_pct": 42.5,
+    "per_class_accuracy": {
+      "point": {
+        "total": 2320,
+        "correct": 2320,
+        "accuracy_pct": 100.0
+      },
+      "other": {
+        "total": 0,
+        "correct": 0,
+        "accuracy_pct": null
+      },
+      "red_king": {
+        "total": 40,
+        "correct": 40,
+        "accuracy_pct": 100.0
+      },
+      "red_advisor": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_bishop": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_knight": {
+        "total": 80,
+        "correct": 69,
+        "accuracy_pct": 86.25
+      },
+      "red_rook": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_cannon": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_pawn": {
+        "total": 200,
+        "correct": 200,
+        "accuracy_pct": 100.0
+      },
+      "black_king": {
+        "total": 40,
+        "correct": 40,
+        "accuracy_pct": 100.0
+      },
+      "black_advisor": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_bishop": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_knight": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_rook": {
+        "total": 80,
+        "correct": 61,
+        "accuracy_pct": 76.25
+      },
+      "black_cannon": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_pawn": {
+        "total": 200,
+        "correct": 200,
+        "accuracy_pct": 100.0
+      }
+    }
+  },
+  "exported_tiny": {
+    "boards": 40,
+    "correct_boards": 39,
+    "correct_cells": 3599,
+    "cell_accuracy_pct": 99.97,
+    "full_board_match_pct": 97.5,
+    "per_class_accuracy": {
+      "point": {
+        "total": 2320,
+        "correct": 2320,
+        "accuracy_pct": 100.0
+      },
+      "other": {
+        "total": 0,
+        "correct": 0,
+        "accuracy_pct": null
+      },
+      "red_king": {
+        "total": 40,
+        "correct": 40,
+        "accuracy_pct": 100.0
+      },
+      "red_advisor": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_bishop": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_knight": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_rook": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_cannon": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "red_pawn": {
+        "total": 200,
+        "correct": 199,
+        "accuracy_pct": 99.5
+      },
+      "black_king": {
+        "total": 40,
+        "correct": 40,
+        "accuracy_pct": 100.0
+      },
+      "black_advisor": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_bishop": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_knight": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_rook": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_cannon": {
+        "total": 80,
+        "correct": 80,
+        "accuracy_pct": 100.0
+      },
+      "black_pawn": {
+        "total": 200,
+        "correct": 200,
+        "accuracy_pct": 100.0
+      }
     }
   }
 }
