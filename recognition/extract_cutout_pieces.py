@@ -11,7 +11,7 @@ import sys
 import cv2
 import numpy as np
 
-project_root = r"c:\workspace\ChessRobot"
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 from recognition.onnx_pipeline import ChessRecognizer
 

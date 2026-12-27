@@ -298,5 +298,6 @@ class ChessVisionV15_4:
 
 
 if __name__ == "__main__":
-    PATH = r"C:\Users\Liu\PycharmProjects\PythonProject2\recognition\models\best.pt"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    PATH = os.path.join(root, "recognition", "models", "best.pt")
     ChessVisionV15_4(PATH).run(VideoStream().start())
