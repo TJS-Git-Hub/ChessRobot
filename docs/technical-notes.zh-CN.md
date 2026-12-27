@@ -34,7 +34,9 @@
 
 本地数据导出经历多个 Roboflow 版本。随后 `PythonProject2` 中的历史标签转换脚本把全部棋子类别改为单一类别，为定位优先的方案准备数据。
 
-当前[训练脚本](../recognition/train.py)配置输入尺寸 1280、最多 200 轮、batch size 4、GPU device 0，并请求旋转、平移、缩放、剪切、透视、翻转、Mosaic、MixUp、随机擦除、copy-paste、HSV 扰动、分类损失加权及标签平滑。配置存在不等于每个 Ultralytics 版本、每类任务均实际应用所有选项，复现还需软件版本、权重、数据及训练日志。
+当前[训练脚本](../recognition/train.py)从单类定位权重 `best.pt` 继续训练。请在 `recognition/data/{train,valid,test}/{images,labels}` 下分别放置图像和同名 YOLO 标注。[数据配置](../recognition/data/data.yaml)中编号 0 表示 `piece`。训练前检查各子集的文件配对、类别、边界框和权重标签。历史 14 类检测使用另一套标注。
+
+该配置指定输入尺寸 1280、最多 200 轮、batch size 4、GPU device 0，并请求旋转、平移、缩放、剪切、透视、翻转、Mosaic、MixUp、随机擦除、copy-paste、HSV 扰动、分类损失加权及标签平滑。配置存在不等于每个 Ultralytics 版本、每类任务均实际应用所有选项，复现还需软件版本、权重、数据及训练日志。
 
 相似汉字在实机距离下仍难稳定识别。把检测中心映射到棋盘坐标，不等同于先校正字符图像再识别，两者应分别描述。
 
@@ -107,6 +109,8 @@
 课程实机使用第三代。第四代候选版已接入盘面观察、棋局同步及动作后新帧复核，记录了 180 项通过的离线测试。默认 RTMPose 与 SwinV2 使用已有权重，实物标定和相机／机械臂联调仍待验证。详见[版本说明](releases/v2.3.0-vision-offline-rc.1.md)。
 
 **训练与验证。** 14 类 MobileNet 用第 1–30 张开局图训练，第 31–40 张用于选模。15 类切片分类器增加了空交点类别，它和 Tiny 均用全部 40 张开局图选模。三个训练入口合成棋子时只用 `single_*.png` 特写，排除来自开局图的 `auto_b*` 裁片。历史权重仍可能受素材来源重叠影响。
+
+采集文件名带时间戳。人工筛选 40 张互不重复的标准开局图，按 `indoor_normal_0001.jpg` 至 `indoor_normal_0040.jpg` 编号后，将副本放入 `recognition/data/raw_dataset/indoor_normal/`。本地参考素材的 65 份特写 PNG 在类别内按解码像素去重后得到 40 份。`--dummy` 诊断会说明几何检查是否跳过了分类。历史文件 `author_detector.py` 和 `core_runonnx_full_classifier.py` 依赖未随仓库提供的模块。当前推理入口为 `recognition.onnx_pipeline.ChessRecognizer`。
 
 [同图复算](../recognition/evaluation_results/evaluation_metrics.json)使用相同的中心裁剪，分别缩放到各模型的输入尺寸。规则纠偏前，Nano 匹配 3,570/3,600 个交点、17/40 张整盘，Tiny 匹配 3,599/3,600 个交点、39/40 张整盘。无样本类别的分数记为 `null`。这些数字仅描述开发数据，详见[训练输入与复算方法](../recognition/evaluation_results/README.md)。
 

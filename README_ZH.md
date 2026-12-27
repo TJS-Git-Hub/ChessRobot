@@ -48,7 +48,7 @@ flowchart LR
 | **第三代：定位与状态跟踪** | 单类棋子定位、单应性映射、轨迹稳定与人工确认后的盘面差分。 | 用于课程实机演示，依赖标准开局初始化和人工确认。 |
 | **第四代：校正后的网格分类** | 四角点姿态估计、透视归一化、合成棋盘数据及 Swin 网络，对 90 个交点进行 16 状态分类。 | 已接入观察和模拟流程并完成离线验证，仍需实物标定和相机／机械臂验收。 |
 
-默认识别器使用 SwinV2 Nano。[开局对照](recognition/evaluation_results/evaluation_metrics.json)在规则纠偏前，用同一批 40 张实拍图比较 Nano 与实验版 Tiny。该结果只反映标准开局模板匹配，机器人实际落子成绩单独记录。
+默认识别器使用 SwinV2 Nano。[开局对照](recognition/evaluation_results/evaluation_metrics.json)在规则纠偏前，用同一批 40 张实拍图比较 Nano 与实验版 Tiny。该结果只反映标准开局模板匹配，机器人实际落子成绩单独记录。旧版 YOLO 训练入口按 `piece` 单类定位校验数据。第四代三个合成数据入口在各类别内按像素去重。采集和诊断工具只在文件写入成功后报告保存。
 
 [视觉算法、数据与训练记录](docs/technical-notes.zh-CN.md#vision-history) · [第三代机制清单](docs/technical-notes.zh-CN.md#vision-generation-3)
 
