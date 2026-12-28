@@ -41,7 +41,7 @@ CHANNEL_ALIGN_GUIDE = {
 def calibrate():
     hw = PCA9685Driver()
     try:
-        _calibrate(hw)
+        completed = _calibrate(hw)
     except BaseException:
         # Preserve the calibration failure even if the driver also fails to close.
         with suppress(Exception):
@@ -49,6 +49,7 @@ def calibrate():
         raise
     hw.close()
     print("\n* 标定程序结束。")
+    return completed
 
 
 def _calibrate(hw):
@@ -110,8 +111,10 @@ def _calibrate(hw):
             continue
 
         if user_input.lower() == "q":
-            print("\n* 标定中断")
-            break
+            print(f"\n* 标定中断，部分结果（已确认 {idx}/{len(CHANNELS)} 个通道）")
+            for confirmed in CHANNELS[:idx]:
+                print(f"  通道 {confirmed}: {new_config[confirmed]} us")
+            return False
 
         if user_input == "++":
             current_us = min(cfg['max'], current_us + 2)
@@ -157,12 +160,17 @@ def _calibrate(hw):
         sign = "+" if delta >= 0 else ""
         print(f"    {ch}:  {{'ref_us': {new_us}, 'min': {cfg['min']}, 'max': {cfg['max']}, 'name': '{cfg['name']}'}},   # 原 {old_us} -> {new_us} ({sign}{delta})")
     print("}")
+    return True
 
 
 if __name__ == "__main__":
     try:
-        calibrate()
+        sys.exit(0 if calibrate() else 2)
+    except KeyboardInterrupt:
+        print("\n* 标定中断")
+        sys.exit(130)
     except Exception as e:
         print(f"\nX 标定失败: {e}")
         import traceback
         traceback.print_exc()
+        sys.exit(1)
