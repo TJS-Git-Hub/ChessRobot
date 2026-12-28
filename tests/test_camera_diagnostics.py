@@ -27,6 +27,30 @@ class CameraDiagnostics(unittest.TestCase):
         self.directory = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.frame = np.full((48, 64, 3), 100, np.uint8)
 
+    def test_latest_snapshot_keeps_previous_group_on_write_or_publish_failure(self):
+        from recognition import image_output
+        debug.save(self.directory, 'latest', self.frame, {'id': 1}, self.frame, self.frame)
+        snapshot = lambda: {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        original = snapshot()
+        write = cv2.imwrite
+        replace = image_output.os.replace
+
+        def fail_publish(src, dest):
+            if dest.name == 'latest.json' and not src.name.endswith('.previous'):
+                raise OSError('test publication failure')
+            replace(src, dest)
+
+        def fail_second(path, pixels):
+            return False if path.endswith('_canonical.png') else write(path, pixels)
+
+        for failure in (patch.object(cv2, 'imwrite', side_effect=fail_second),
+                        patch.object(image_output.json, 'dump', side_effect=OSError('test write failure')),
+                        patch.object(image_output.os, 'replace', side_effect=fail_publish)):
+            with failure, self.assertRaises(OSError):
+                new = self.frame + 1
+                debug.save(self.directory, 'latest', new, {'id': 2}, new, new)
+            self.assertEqual(snapshot(), original)
+
     def test_manifest_retires_unavailable_images(self):
         debug.save(self.directory, 'latest', self.frame, {}, self.frame, self.frame)
         debug.save(self.directory, 'latest', self.frame, {'snapshot': None})

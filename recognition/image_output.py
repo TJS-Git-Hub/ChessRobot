@@ -7,7 +7,7 @@ import tempfile
 import cv2
 
 
-def save_images(images, metadata=None):
+def save_images(images, metadata=None, *, default=None):
     """Stage all files beside their targets. Publish the JSON record last."""
     pending = []
     complete = False
@@ -25,7 +25,7 @@ def save_images(images, metadata=None):
             dest, data = metadata
             with tempfile.NamedTemporaryFile(dir=dest.parent, mode="w", encoding="utf-8", delete=False) as f:
                 pending.append((Path(f.name), dest))
-                json.dump(data, f, ensure_ascii=False, indent=2)
+                json.dump(data, f, ensure_ascii=False, indent=2, default=default)
         for temp, dest in pending:
             if dest.exists():
                 # Keep prior evidence recoverable until the whole group is live.

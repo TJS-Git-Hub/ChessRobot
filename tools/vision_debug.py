@@ -16,6 +16,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 sys.dont_write_bytecode=True
+from recognition.image_output import save_images
 from localization.live_vision import CameraFrame,LatestCamera,HandCheck,LatestHands,observe_board
 from localization.onnx_vision_adapter import ONNXVisionAdapter
 from localization.offset_measurement import VisionCalibration,CenterMeasurer
@@ -33,6 +34,7 @@ def serializable(value):
 def save(directory,prefix,raw,result,canonical=None,overlay=None):
     directory.mkdir(parents=True,exist_ok=True)
     attachments = {}
+    images = {}
     for suffix,pixels in (('raw',raw),('canonical',canonical),('preview',overlay)):
         path = directory / f'{prefix}_{suffix}.png'
         attachments[suffix] = path.name if pixels is not None else None
@@ -42,10 +44,10 @@ def save(directory,prefix,raw,result,canonical=None,overlay=None):
             # A reused output directory must not show a previous observation.
             pixels = np.zeros((80, 400, 3), dtype=np.uint8)
             cv2.putText(pixels, 'No current ' + suffix + ' image', (15,45), 0, .7, (200,200,200), 2)
-        if not cv2.imwrite(str(path),pixels):
-            raise OSError(f'Diagnostic image could not be saved: {path.name}')
+        images[path] = pixels
     payload = dict(result, attachments=attachments)
-    (directory/(prefix+'.json')).write_text(json.dumps(payload,ensure_ascii=False,indent=2,default=serializable),encoding='utf8')
+    if not save_images(images, (directory / f'{prefix}.json', payload), default=serializable):
+        raise OSError(f'Diagnostic snapshot could not be saved: {prefix}')
 
 
 def main(argv=None):
