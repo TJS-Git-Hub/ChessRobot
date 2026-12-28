@@ -2,34 +2,39 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from contextlib import suppress
 import ctypes
 import time
 
-# ── 加载 DLL ──────────────────────────────────────────────
-dll_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CH347DLLA64.DLL")
-ch347 = ctypes.WinDLL(dll_path)
 
-# ── 函数原型声明 ───────────────────────────────────────────
-ch347.CH347OpenDevice.restype  = ctypes.c_void_p
-ch347.CH347OpenDevice.argtypes = [ctypes.c_ulong]
+def _load_driver():
+    # ── 加载 DLL ──────────────────────────────────────────────
+    dll_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CH347DLLA64.DLL")
+    ch347 = ctypes.WinDLL(dll_path)
 
-ch347.CH347CloseDevice.restype  = ctypes.c_bool
-ch347.CH347CloseDevice.argtypes = [ctypes.c_ulong]
+    # ── 函数原型声明 ───────────────────────────────────────────
+    ch347.CH347OpenDevice.restype  = ctypes.c_void_p
+    ch347.CH347OpenDevice.argtypes = [ctypes.c_ulong]
 
-ch347.CH347GPIO_Set.restype  = ctypes.c_bool
-ch347.CH347GPIO_Set.argtypes = [
-    ctypes.c_ulong,
-    ctypes.c_ubyte,
-    ctypes.c_ubyte,
-    ctypes.c_ubyte,
-]
+    ch347.CH347CloseDevice.restype  = ctypes.c_bool
+    ch347.CH347CloseDevice.argtypes = [ctypes.c_ulong]
 
-ch347.CH347GPIO_Get.restype  = ctypes.c_bool
-ch347.CH347GPIO_Get.argtypes = [
-    ctypes.c_ulong,
-    ctypes.POINTER(ctypes.c_ubyte),
-    ctypes.POINTER(ctypes.c_ubyte),
-]
+    ch347.CH347GPIO_Set.restype  = ctypes.c_bool
+    ch347.CH347GPIO_Set.argtypes = [
+        ctypes.c_ulong,
+        ctypes.c_ubyte,
+        ctypes.c_ubyte,
+        ctypes.c_ubyte,
+    ]
+
+    ch347.CH347GPIO_Get.restype  = ctypes.c_bool
+    ch347.CH347GPIO_Get.argtypes = [
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ubyte),
+        ctypes.POINTER(ctypes.c_ubyte),
+    ]
+    return ch347
+
 
 # ── 常量 ──────────────────────────────────────────────────
 DEV_INDEX  = 0
@@ -41,15 +46,24 @@ class Electromagnet:
 
     def __init__(self, dev_index: int = DEV_INDEX):
         self.dev = dev_index
-        handle = ch347.CH347OpenDevice(self.dev)
-        if not handle:
+        self._driver = _load_driver()
+        handle = self._driver.CH347OpenDevice(self.dev)
+        if not handle or handle in (-1, ctypes.c_void_p(-1).value):
             raise RuntimeError(f"无法打开 CH347 设备 {self.dev}，请检查驱动和连接")
-        print(f"[OK] CH347 设备已打开，句柄: {handle}")
-        self._gpio_set(level=0)
+        self._closed = False
+        try:
+            self._gpio_set(level=0)
+            print(f"[OK] CH347 设备已打开，句柄: {handle}")
+        except BaseException:
+            with suppress(Exception):
+                self._release()
+            raise
 
     def _gpio_set(self, level: int):
         data = GPIO2_MASK if level else 0x00
-        ok = ch347.CH347GPIO_Set(
+        if self._closed:
+            raise RuntimeError("CH347 设备已关闭")
+        ok = self._driver.CH347GPIO_Set(
             self.dev,
             GPIO2_MASK,
             GPIO2_MASK,
@@ -72,16 +86,32 @@ class Electromagnet:
         self.off()
         time.sleep(off_sec)
 
+    def _release(self):
+        self._closed = True
+        if not self._driver.CH347CloseDevice(self.dev):
+            raise RuntimeError("CH347CloseDevice 调用失败")
+
     def close(self):
-        self._gpio_set(0)
-        ch347.CH347CloseDevice(self.dev)
+        if self._closed:
+            return
+        try:
+            self._gpio_set(0)
+        except BaseException:
+            with suppress(Exception):
+                self._release()
+            raise
+        self._release()
         print("[OK] CH347 设备已关闭")
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.close()
+        else:
+            with suppress(Exception):
+                self.close()
 
 
 if __name__ == "__main__":

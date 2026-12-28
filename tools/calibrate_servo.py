@@ -18,6 +18,7 @@
   输入 q         退出并输出当前结果
 """
 
+from contextlib import suppress
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -39,7 +40,18 @@ CHANNEL_ALIGN_GUIDE = {
 
 def calibrate():
     hw = PCA9685Driver()
+    try:
+        _calibrate(hw)
+    except BaseException:
+        # Preserve the calibration failure even if the driver also fails to close.
+        with suppress(Exception):
+            hw.close()
+        raise
+    hw.close()
+    print("\n* 标定程序结束。")
 
+
+def _calibrate(hw):
     # 从 config 加载当前值作为起点
     new_config = {}
     for ch in CHANNELS:
@@ -145,9 +157,6 @@ def calibrate():
         sign = "+" if delta >= 0 else ""
         print(f"    {ch}:  {{'ref_us': {new_us}, 'min': {cfg['min']}, 'max': {cfg['max']}, 'name': '{cfg['name']}'}},   # 原 {old_us} -> {new_us} ({sign}{delta})")
     print("}")
-
-    hw.close()
-    print("\n* 标定程序结束。")
 
 
 if __name__ == "__main__":
