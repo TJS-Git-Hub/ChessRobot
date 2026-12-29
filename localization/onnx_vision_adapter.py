@@ -50,6 +50,7 @@ class ONNXVisionAdapter:
         self.motion=MotionCheck();self.geometry=GeometryStabilizer();self.tracker=AppearanceTracker()
         self.executor=executor if executor is not None else ThreadPoolExecutor(max_workers=1,thread_name_prefix='vision-classifier')
         self._owns_executor=executor is None;self._pending=None;self._process_lock=threading.Lock()
+        self._close_lock=threading.Lock();self._executor_closed=False
         self._seen_frame=-1;self._generation=self.session.generation;self._last_infer=-1.;self._last_verify=-1.
         self._last_published=-1;self._last_capture_id=-1;self.stopped=False;self.error=None
         self.hand_model=hand_model;self.require_hand_check=require_hand_check;self.headless=headless
@@ -243,7 +244,13 @@ class ONNXVisionAdapter:
                     mat=self.tracker.transport_matrix@self.tracker.transport_view@np.linalg.inv(self.motion.transform)
                     verified=cv2.perspectiveTransform(np.float32([[[50,50],[400,50],[50,450],[400,450]]]),np.linalg.inv(mat))[0]
                 token=(self.gate.epoch,packet.frame_id)
-                self._pending=(self.executor.submit(self._infer,packet,self.gate.epoch,self.motion.transform.copy(),verified),token,generation,packet)
+                if self.stopped or self.session.closed or generation!=self.session.generation:return None
+                try:
+                    future=self.executor.submit(self._infer,packet,self.gate.epoch,self.motion.transform.copy(),verified)
+                except RuntimeError as exc:
+                    if self._is_cancelled_submit(exc):return None
+                    raise
+                self._pending=(future,token,generation,packet)
                 self._last_infer=now
             result=self.gate.output
             if result is None:
@@ -330,6 +337,15 @@ class ONNXVisionAdapter:
             self._hand_worker = None
             if hands:hands.close()
 
+    def _is_cancelled_submit(self,exc):
+        if type(exc) is not RuntimeError or str(exc)!='cannot schedule new futures after shutdown':
+            return False
+        with self._close_lock:
+            return self._executor_closed and (self.stopped or self.session.closed)
+
     def close(self):
         self.stopped=True;self.session.close()
-        if self._owns_executor:self.executor.shutdown(wait=False,cancel_futures=True)
+        if self._owns_executor:
+            with self._close_lock:
+                self._executor_closed=True
+                self.executor.shutdown(wait=False,cancel_futures=True)

@@ -1,6 +1,7 @@
 """Fault injection against production adapter and orchestrator; no devices."""
 import copy
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures.thread import BrokenThreadPool
 import threading
 import time
 import unittest
@@ -201,6 +202,115 @@ class TestAsynchronousSafety(unittest.TestCase):
         self.adapter._pending=(failed,*old[1:]);self.clock.value=10.2
         self.adapter.process_frame(CameraFrame(2,10.2,self.camera.image.copy()),motion_reason='')
         self.assertIn('bad ONNX',self.adapter.error);self.assertIsNone(self.adapter.get_snapshot())
+
+    def test_close_during_submit_is_treated_as_cancellation_without_delay(self):
+        from main import ChessRobotOrchestrator
+        board=ChessBoard()
+        camera=FakeCamera(board_to_grid(board.snapshot()))
+        cal=VisionCalibration(calibrated=True,calibration_id='SIMULATION-ONLY')
+        vision=ONNXVisionAdapter(FakeRecognizer(camera),calibration=cal,headless=True)
+        vision.gate.settle_seconds=0
+        robot=FakeRobot(camera)
+        app=ChessRobotOrchestrator(arm=robot,camera=camera,vision=vision,board=board,
+                                   calibration=cal,headless=True,observation_only=True)
+        self.addCleanup(app.shutdown)
+        entered,release=threading.Event(),threading.Event()
+        self.addCleanup(release.set)
+        original_submit=vision.executor.submit
+        def synced_submit(*args,**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(2))
+            return original_submit(*args,**kwargs)
+        vision.executor.submit=synced_submit
+        app.start_vision()
+        self.assertTrue(entered.wait(2))
+        stop_done=threading.Event()
+        def stop_vision():
+            app.stop_event.set()
+            robot.request_stop()
+            vision.stopped=True
+            vision.close()
+            stop_done.set()
+        stopper=threading.Thread(target=stop_vision)
+        stopper.start()
+        self.assertTrue(stop_done.wait(1),'close() must not block waiting for submit')
+        stopper.join(1)
+        release.set()
+        app.vision_thread.join(2)
+        self.assertFalse(app.vision_thread.is_alive())
+        self.assertIsNone(vision.error)
+        self.assertIsNone(app.error)
+        self.assertEqual(vision.session.reason,'Vision closed')
+        self.assertTrue(vision.move_queue.empty())
+        self.assertTrue(app.stop_event.is_set())
+        self.assertTrue(robot.stopped)
+
+    def test_unowned_or_non_stop_submit_errors_are_not_swallowed(self):
+        camera=FakeCamera(board_to_grid(ChessBoard().snapshot()))
+        frame=CameraFrame(1,10.,camera.image.copy())
+
+        # Case 1: Executor shut down directly without calling adapter.close()
+        adapter1=ONNXVisionAdapter(FakeRecognizer(camera),clock=Clock(),headless=True)
+        adapter1.gate.settle_seconds=0
+        self.addCleanup(adapter1.close)
+        adapter1.executor.shutdown(wait=False,cancel_futures=True)
+        with self.assertRaisesRegex(RuntimeError,'cannot schedule new futures after shutdown'):
+            adapter1.process_frame(frame,motion_reason='')
+
+        # Case 2: External executor shut down even after adapter.close()
+        ext_pool=ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(ext_pool.shutdown,wait=False,cancel_futures=True)
+        adapter2=ONNXVisionAdapter(FakeRecognizer(camera),clock=Clock(),executor=ext_pool,headless=True)
+        adapter2.gate.settle_seconds=0
+        entered,release=threading.Event(),threading.Event()
+        self.addCleanup(release.set)
+        original_submit=ext_pool.submit
+        def synced_submit(*args,**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(2))
+            return original_submit(*args,**kwargs)
+        ext_pool.submit=synced_submit
+        result_box=[]
+        def run_frame():
+            try:adapter2.process_frame(frame,motion_reason='')
+            except BaseException as exc:result_box.append(exc)
+        worker=threading.Thread(target=run_frame)
+        worker.start()
+        self.assertTrue(entered.wait(2))
+        adapter2.close()
+        ext_pool.shutdown(wait=False,cancel_futures=True)
+        release.set()
+        worker.join(2)
+        self.assertEqual(len(result_box),1)
+        self.assertIs(type(result_box[0]),RuntimeError)
+        self.assertIn('cannot schedule new futures after shutdown',str(result_box[0]))
+
+        # Case 3: Other RuntimeError / BrokenThreadPool during close() is preserved
+        for exc_factory in (lambda:RuntimeError('unexpected submit error'),
+                            lambda:BrokenThreadPool('worker crashed')):
+            with self.subTest(exc=exc_factory()):
+                adapter3=ONNXVisionAdapter(FakeRecognizer(camera),clock=Clock(),headless=True)
+                adapter3.gate.settle_seconds=0
+                self.addCleanup(adapter3.close)
+                entered3,release3=threading.Event(),threading.Event()
+                self.addCleanup(release3.set)
+                def failing_submit(*args,**kwargs):
+                    entered3.set()
+                    self.assertTrue(release3.wait(2))
+                    raise exc_factory()
+                adapter3.executor.submit=failing_submit
+                errors=[]
+                def run_frame3():
+                    try:adapter3.process_frame(frame,motion_reason='')
+                    except BaseException as exc:errors.append(exc)
+                t3=threading.Thread(target=run_frame3)
+                t3.start()
+                self.assertTrue(entered3.wait(2))
+                adapter3.close()
+                release3.set()
+                t3.join(2)
+                self.assertEqual(len(errors),1)
+                self.assertIsInstance(errors[0],RuntimeError)
 
     def test_static_hand_check_expiry_and_disconnect_clear_freshness(self):
         camera=FakeCamera(board_to_grid(ChessBoard().snapshot()));clock=Clock()
